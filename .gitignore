@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+
+.Python
+.venv/
+venv/
+env/
+ENV/
+
+input_saves/
+next_in_line/
+
+# Derived token table (PDS doesn't allow redistributing token mappings)
+tokens.json
