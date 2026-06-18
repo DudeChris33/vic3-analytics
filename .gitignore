@@ -1,15 +1,14 @@
-__pycache__/
-*.py[cod]
-*$py.class
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
 
-.Python
-.venv/
-venv/
-env/
-ENV/
+# Generated analytics database (built from input_saves by the ETL)
+analysis.db
+analysis.db-wal
+analysis.db-shm
 
 input_saves/
-next_in_line/
 
-# Derived token table (PDS doesn't allow redistributing token mappings)
+# Derived token table (PDX doesn't allow redistributing token mappings)
 tokens.json

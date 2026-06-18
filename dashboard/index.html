@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Victoria 3 Save Analytics</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #1a212b; --panel2: #222c38; --line: #2c3a4a;
+    --text: #e6edf3; --muted: #8b98a8; --accent: #4cc2ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  header { padding: 20px 28px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  h1 span { color: var(--muted); font-weight: 400; font-size: 14px; margin-left: 10px; }
+  .stats { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; }
+  .stat b { display: block; font-size: 18px; }
+  .stat small { color: var(--muted); }
+  main { padding: 24px 28px; display: grid; gap: 22px; grid-template-columns: 1fr 1fr; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .panel.wide { grid-column: 1 / -1; }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  select { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+           border-radius: 6px; padding: 5px 8px; font-size: 13px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tags label { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px;
+                padding: 2px 8px; font-size: 12px; cursor: pointer; user-select: none; }
+  .tags input { margin-right: 5px; vertical-align: middle; }
+  svg { width: 100%; height: auto; display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+  text { fill: var(--muted); font-size: 11px; }
+  .gridline { stroke: var(--line); stroke-width: 1; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Victoria 3 Save Analytics <span id="range"></span></h1>
+  <div class="stats" id="stats"></div>
+</header>
+<main>
+  <section class="panel wide">
+    <h2>Metric over time</h2>
+    <div class="controls">
+      <select id="tlMetric">
+        <option value="gdp">GDP</option>
+        <option value="population">Population</option>
+        <option value="prestige">Prestige</option>
+        <option value="literacy">Literacy</option>
+        <option value="avg_sol">Standard of living</option>
+        <option value="army_units">Army units</option>
+        <option value="navy_units">Navy units</option>
+      </select>
+      <div class="tags" id="tlTags"></div>
+    </div>
+    <div id="tlChart"></div>
+    <div class="legend" id="tlLegend"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Rankings (latest)</h2>
+    <div class="controls">
+      <select id="rkMetric">
+        <option value="gdp">GDP</option>
+        <option value="population">Population</option>
+        <option value="prestige">Prestige</option>
+        <option value="gold_reserves">Gold reserves</option>
+      </select>
+    </div>
+    <div id="rkChart"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Military strength (latest)</h2>
+    <div id="milChart"></div>
+    <div class="legend">
+      <span><i style="background:#4cc2ff"></i>Army units</span>
+      <span><i style="background:#ff8c6b"></i>Navy units</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Industrialization — building levels (latest)</h2>
+    <div id="indChart"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Demographics — pop by religion (latest)</h2>
+    <div id="demChart"></div>
+  </section>
+</main>
+
+<script>
+const COLORS = ["#4cc2ff","#ff8c6b","#9ae66e","#ffd866","#c39bff","#6bd3c2",
+               "#ff6b9d","#7aa2ff","#e0a87a","#9be0d8","#d68bff","#a0e86e"];
+const $ = id => document.getElementById(id);
+const fmt = n => {
+  if (n == null) return "–";
+  const a = Math.abs(n);
+  if (a >= 1e9) return (n/1e9).toFixed(1)+"B";
+  if (a >= 1e6) return (n/1e6).toFixed(1)+"M";
+  if (a >= 1e3) return (n/1e3).toFixed(1)+"k";
+  return (Math.round(n*100)/100).toString();
+};
+const SVGNS = "http://www.w3.org/2000/svg";
+function el(name, attrs, parent) {
+  const e = document.createElementNS(SVGNS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+async function api(path) { return (await fetch(path)).json(); }
+
+// ---- multi-series line chart ----
+function lineChart(host, series) {
+  host.innerHTML = "";
+  const W = 980, H = 320, P = { l: 64, r: 16, t: 14, b: 30 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
+  let maxLen = 0, vmax = -Infinity, vmin = Infinity;
+  series.forEach(s => {
+    maxLen = Math.max(maxLen, s.points.length);
+    s.points.forEach(p => { if (p[1] != null) { vmax = Math.max(vmax, p[1]); vmin = Math.min(vmin, p[1]); } });
+  });
+  if (!isFinite(vmax)) { el("text", { x: W/2, y: H/2, "text-anchor": "middle" }, svg).textContent = "no data"; return; }
+  if (vmin > 0) vmin = 0;
+  const x = i => P.l + (W - P.l - P.r) * (maxLen <= 1 ? 0 : i / (maxLen - 1));
+  const y = v => H - P.b - (H - P.t - P.b) * (v - vmin) / (vmax - vmin || 1);
+  // y gridlines + labels
+  for (let g = 0; g <= 4; g++) {
+    const v = vmin + (vmax - vmin) * g / 4, yy = y(v);
+    el("line", { class: "gridline", x1: P.l, y1: yy, x2: W - P.r, y2: yy }, svg);
+    el("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, svg).textContent = fmt(v);
+  }
+  // x labels (dates) at a few positions
+  const labels = series[0] ? series[0].points : [];
+  [0, Math.floor(maxLen/2), maxLen-1].forEach(i => {
+    if (labels[i]) el("text", { x: x(i), y: H - 10, "text-anchor": "middle" }, svg).textContent = labels[i][0];
+  });
+  series.forEach((s, si) => {
+    let d = "", started = false;
+    s.points.forEach((p, i) => {
+      if (p[1] == null) return;
+      d += (started ? " L" : "M") + x(i) + "," + y(p[1]); started = true;
+    });
+    el("path", { d, fill: "none", stroke: COLORS[si % COLORS.length], "stroke-width": 2 }, svg);
+  });
+}
+
+// ---- horizontal bar chart ----
+function barChart(host, rows, color) {
+  host.innerHTML = "";
+  const W = 470, rowH = 22, P = { l: 150, r: 50, t: 6, b: 6 };
+  const H = P.t + P.b + rows.length * rowH;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
+  const max = Math.max(...rows.map(r => r[1]), 1);
+  rows.forEach((r, i) => {
+    const yy = P.t + i * rowH;
+    const w = (W - P.l - P.r) * r[1] / max;
+    el("text", { x: P.l - 8, y: yy + 15, "text-anchor": "end" }, svg).textContent = r[0];
+    el("rect", { x: P.l, y: yy + 4, width: Math.max(w, 1), height: rowH - 8, rx: 3,
+                 fill: color || "#4cc2ff" }, svg);
+    el("text", { x: P.l + w + 6, y: yy + 15 }, svg).textContent = fmt(r[1]);
+  });
+}
+
+// ---- grouped army/navy bars ----
+function militaryChart(host, rows) {
+  host.innerHTML = "";
+  const W = 470, rowH = 26, P = { l: 70, r: 46, t: 6, b: 6 };
+  const H = P.t + P.b + rows.length * rowH;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
+  const max = Math.max(...rows.map(r => Math.max(r[1], r[2])), 1);
+  rows.forEach((r, i) => {
+    const yy = P.t + i * rowH;
+    el("text", { x: P.l - 8, y: yy + 16, "text-anchor": "end" }, svg).textContent = r[0];
+    const aw = (W - P.l - P.r) * r[1] / max, nw = (W - P.l - P.r) * r[2] / max;
+    el("rect", { x: P.l, y: yy + 3, width: Math.max(aw,0.5), height: 8, rx: 2, fill: "#4cc2ff" }, svg);
+    el("rect", { x: P.l, y: yy + 14, width: Math.max(nw,0.5), height: 8, rx: 2, fill: "#ff8c6b" }, svg);
+    el("text", { x: P.l + Math.max(aw,nw) + 6, y: yy + 16 }, svg).textContent = `${r[1]}/${r[2]}`;
+  });
+}
+
+let allTags = [], selected = new Set();
+
+async function init() {
+  const s = await api("/api/summary");
+  $("range").textContent = `years ${s.year_min}–${s.year_max} · ${s.snapshots} snapshots`;
+  const cards = [
+    ["Snapshots", s.snapshots], ["Countries", s.countries],
+    ["Country facts", s.fact_country], ["Building facts", s.fact_building],
+    ["Pop facts", s.fact_pop], ["Law facts", s.fact_law],
+  ];
+  $("stats").innerHTML = cards.map(c => `<div class="stat"><b>${c[1].toLocaleString()}</b><small>${c[0]}</small></div>`).join("");
+
+  allTags = (await api("/api/tags")).tags;
+  selected = new Set(allTags.slice(0, 6));
+  $("tlTags").innerHTML = allTags.map(t =>
+    `<label><input type="checkbox" value="${t}" ${selected.has(t)?"checked":""}>${t}</label>`).join("");
+  $("tlTags").addEventListener("change", e => {
+    if (e.target.checked) selected.add(e.target.value); else selected.delete(e.target.value);
+    drawTimeline();
+  });
+  $("tlMetric").addEventListener("change", drawTimeline);
+  $("rkMetric").addEventListener("change", drawRankings);
+
+  drawTimeline(); drawRankings(); drawMilitary(); drawIndustrialization(); drawDemographics();
+}
+
+async function drawTimeline() {
+  const metric = $("tlMetric").value;
+  const tags = [...selected];
+  if (!tags.length) { $("tlChart").innerHTML = ""; $("tlLegend").innerHTML = ""; return; }
+  const data = await api(`/api/timeline?metric=${metric}&tags=${tags.join(",")}`);
+  lineChart($("tlChart"), data.series);
+  $("tlLegend").innerHTML = data.series.map((s, i) =>
+    `<span><i style="background:${COLORS[i%COLORS.length]}"></i>${s.tag}</span>`).join("");
+}
+async function drawRankings() {
+  const data = await api(`/api/rankings?metric=${$("rkMetric").value}`);
+  barChart($("rkChart"), data.rows, "#9ae66e");
+}
+async function drawMilitary() { militaryChart($("milChart"), (await api("/api/military")).rows); }
+async function drawIndustrialization() {
+  const rows = (await api("/api/industrialization")).rows.map(r => [r[0].replace(/^building_/, ""), r[1]]);
+  barChart($("indChart"), rows, "#ffd866");
+}
+async function drawDemographics() { barChart($("demChart"), (await api("/api/demographics")).rows, "#c39bff"); }
+
+init();
+</script>
+</body>
+</html>

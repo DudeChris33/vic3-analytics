@@ -1,0 +1,134 @@
+//! Streaming navigation over a Victoria 3 binary token stream.
+//!
+//! jomini's serde deserializer is ideal for *known* typed fields, but its binary
+//! `deserialize_any` cannot materialize arbitrary nested structure (it yields an
+//! `__internal_identifier_ignore` sentinel). For exploration and selective
+//! descent we drive the low-level [`TokenReader`] directly, keeping peak memory
+//! tiny: we only ever hold one object's worth of fields.
+
+use std::io::Read;
+
+use anyhow::{bail, Context, Result};
+use jomini::binary::{BinaryFlavor, Token, TokenReader, TokenResolver};
+
+use crate::flavor::Vic3Flavor;
+
+/// The value side of a `key = value` pair, with the reader already past the `=`.
+pub enum Val {
+    /// A scalar value: (rendered sample, type tag).
+    Scalar(String, &'static str),
+    /// A container `{...}`. The reader is positioned *inside* it (just after the
+    /// opening brace); the caller must either descend or `skip_container`.
+    Object,
+}
+
+/// Render a token used as a key into an owned string.
+fn key_str<R>(tok: Token, res: &R) -> String
+where
+    R: TokenResolver,
+{
+    match tok {
+        Token::Id(id) => res.resolve(id).map(str::to_string).unwrap_or_else(|| format!("#{id}")),
+        Token::Quoted(s) | Token::Unquoted(s) => s.to_string(),
+        Token::U32(v) => v.to_string(),
+        Token::I32(v) => v.to_string(),
+        Token::U64(v) => v.to_string(),
+        Token::I64(v) => v.to_string(),
+        other => format!("<{other:?}>"),
+    }
+}
+
+/// Read the next `key = value` entry of the current object.
+///
+/// Returns `None` when the object's closing brace is reached. On `Val::Object`
+/// the reader is left positioned inside the value container.
+pub fn next_entry<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+) -> Result<Option<(String, Val)>>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    let key = match r.next()? {
+        None | Some(Token::Close) => return Ok(None),
+        Some(tok) => key_str(tok, res),
+    };
+
+    match r.next()? {
+        Some(Token::Equal) => {}
+        // Some manager containers are arrays of scalars; we don't parse those
+        // field-wise, so treat a missing `=` as a hard signal to the caller.
+        other => bail!("expected '=' after key '{key}', got {other:?}"),
+    }
+
+    let val = match r.next()?.context("expected value after '='")? {
+        Token::Open => Val::Object,
+        Token::Quoted(s) | Token::Unquoted(s) => Val::Scalar(s.to_string(), "string"),
+        Token::I32(v) => Val::Scalar(v.to_string(), "i32"),
+        Token::U32(v) => Val::Scalar(v.to_string(), "u32"),
+        Token::I64(v) => Val::Scalar(v.to_string(), "i64"),
+        Token::U64(v) => Val::Scalar(v.to_string(), "u64"),
+        Token::Bool(b) => Val::Scalar(b.to_string(), "bool"),
+        Token::F32(d) => Val::Scalar(format!("{:.5}", Vic3Flavor.visit_f32(d)), "f32"),
+        Token::F64(d) => Val::Scalar(format!("{:.5}", Vic3Flavor.visit_f64(d)), "f64"),
+        Token::Id(id) => {
+            Val::Scalar(res.resolve(id).map(str::to_string).unwrap_or_else(|| format!("#{id}")), "ref")
+        }
+        Token::Rgb(_) => Val::Scalar("<rgb>".into(), "rgb"),
+        Token::Lookup(i) => Val::Scalar(i.to_string(), "lookup"),
+        Token::Equal | Token::Close => bail!("unexpected token as value for '{key}'"),
+    };
+    Ok(Some((key, val)))
+}
+
+/// Read a container of scalars (the reader is positioned just inside it) and
+/// return the *last* scalar value as f64, consuming through the matching close.
+/// Nested containers are skipped. Suitable for a trend channel's `values` ring
+/// buffer where the most-recent sample is the last appended element.
+pub fn read_last_scalar<RES, R>(r: &mut TokenReader<R>, _res: &RES) -> Result<Option<f64>>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    let mut depth = 0usize;
+    let mut last: Option<f64> = None;
+    loop {
+        let tok = r.next()?.context("unterminated container")?;
+        match tok {
+            Token::Open => depth += 1,
+            Token::Close => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            _ if depth > 0 => {}
+            Token::F64(d) => last = Some(Vic3Flavor.visit_f64(d)),
+            Token::F32(d) => last = Some(Vic3Flavor.visit_f32(d) as f64),
+            Token::I32(v) => last = Some(v as f64),
+            Token::I64(v) => last = Some(v as f64),
+            Token::U32(v) => last = Some(v as f64),
+            Token::U64(v) => last = Some(v as f64),
+            _ => {}
+        }
+    }
+    Ok(last)
+}
+
+/// Within the current object, advance into the field named `target`, leaving the
+/// reader positioned inside that field's container. Skips preceding fields.
+pub fn enter<RES, R>(r: &mut TokenReader<R>, res: &RES, target: &str) -> Result<()>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    while let Some((key, val)) = next_entry(r, res)? {
+        match val {
+            Val::Object if key == target => return Ok(()),
+            Val::Object => r.skip_container()?,
+            Val::Scalar(..) => {}
+        }
+    }
+    bail!("field '{target}' not found in object")
+}
