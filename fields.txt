@@ -1,0 +1,232 @@
+# Y-Axis Fields for Chart Builder
+# Complete list of chartable fields across all gamestate sections.
+# Format: field_key | label | source path | status | notes
+# Status: IN DB = already in analysis.db | NEW = requires new extraction
+# Filterable = can be scoped by the dimension listed in [brackets]
+# All per-country fields are per-snapshot time-series unless noted otherwise.
+
+# ══════════════════════════════════════════════════════════════════════════════
+# COUNTRY — core metrics (fact_country)
+# ══════════════════════════════════════════════════════════════════════════════
+country.gdp                 | GDP                          | country_manager.database[*].gdp (trend)                        | IN DB        |
+country.population          | Population                   | country_manager.database[*].pop_statistics.population_by_strata| IN DB        |
+country.literacy            | Literacy rate                | country_manager.database[*].literacy (trend)                   | IN DB        | 0–1
+country.prestige            | Prestige                     | country_manager.database[*].prestige (trend)                   | IN DB        |
+country.gold_reserves       | Gold reserves                | country_manager.database[*].budget.money                       | IN DB        |
+country.avg_sol             | Standard of living           | country_manager.database[*].pop_statistics.primary_cultures_standard_of_living | IN DB |
+country.state_count         | State count                  | country_manager.database[*].state_count                        | IN DB        |
+country.industry_ratio      | Industry ratio               | country_manager.database[*] (derived)                          | IN DB        | industrial vs total workforce
+country.mil_strength        | Military strength index      | country_manager.database[*] (derived)                          | IN DB        | combined army+navy index
+
+# ══════════════════════════════════════════════════════════════════════════════
+# COUNTRY — population breakdown (from pop_statistics block in country_manager)
+# ══════════════════════════════════════════════════════════════════════════════
+country.population_lower    | Lower strata population      | country_manager.database[*].pop_statistics.population_lower_strata    | NEW |
+country.population_middle   | Middle strata population     | country_manager.database[*].pop_statistics.population_middle_strata   | NEW |
+country.population_upper    | Upper strata population      | country_manager.database[*].pop_statistics.population_upper_strata    | NEW |
+country.population_radicals | Radical population           | country_manager.database[*].pop_statistics.population_radicals        | NEW |
+country.population_loyalists| Loyalist population          | country_manager.database[*].pop_statistics.population_loyalists       | NEW |
+country.pop_participants    | Political participants        | country_manager.database[*].pop_statistics.population_political_participants | NEW |
+country.primary_pop         | Primary culture population   | country_manager.database[*].pop_statistics.primary_cultures_population| NEW |
+country.workforce_salaried  | Salaried workforce           | country_manager.database[*].pop_statistics.population_salaried_workforce   | NEW |
+country.workforce_subsist   | Subsistence workforce        | country_manager.database[*].pop_statistics.population_subsisting_workforce | NEW |
+country.workforce_unemployed| Unemployed workforce         | country_manager.database[*].pop_statistics.population_unemployed_workforce | NEW |
+country.workforce_gov       | Government workforce         | country_manager.database[*].pop_statistics.population_government_workforce | NEW |
+country.workforce_military  | Military workforce           | country_manager.database[*].pop_statistics.population_military_workforce   | NEW |
+country.workforce_laborer   | Laborer workforce            | country_manager.database[*].pop_statistics.population_laborer_workforce    | NEW |
+country.total_wealth        | Total pop wealth             | country_manager.database[*].pop_statistics.total_wealth               | NEW | SUM of all pop wealth
+
+# ══════════════════════════════════════════════════════════════════════════════
+# COUNTRY — budget (from budget block in country_manager)
+# ══════════════════════════════════════════════════════════════════════════════
+country.weekly_income       | Weekly income                | country_manager.database[*].budget.weekly_income[]             | NEW | SUM of income array
+country.weekly_expenses     | Weekly expenses              | country_manager.database[*].budget.weekly_expenses[]           | NEW | SUM of expense array
+country.base_wage           | Base wage                    | country_manager.database[*].budget.base_wage                   | NEW |
+country.avg_productivity    | Avg productivity             | country_manager.database[*].budget.average_productivity        | NEW |
+country.credit              | Credit (total debt)          | country_manager.database[*].budget.credit                      | NEW |
+country.principal           | Principal (active loans)     | country_manager.database[*].budget.principal                   | NEW |
+country.investment_pool     | Investment pool              | country_manager.database[*].budget.investment_pool             | NEW |
+
+# ══════════════════════════════════════════════════════════════════════════════
+# COUNTRY — rankings (country_rankings)
+# ══════════════════════════════════════════════════════════════════════════════
+country.ranking_score       | Ranking score                | country_rankings[*].score                                      | NEW | lower = better rank
+country.ranking_prestige    | Ranking prestige             | country_rankings[*].prestige                                   | NEW |
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MILITARY (fact_military)
+# ══════════════════════════════════════════════════════════════════════════════
+military.army_units         | Army units                   | fact_military.army_units                                       | IN DB |
+military.navy_units         | Navy units                   | fact_military.navy_units                                       | IN DB |
+military.army_power         | Army power                   | fact_military.army_power                                       | IN DB | summed soldier/officer manpower
+military.navy_power         | Navy power                   | fact_military.navy_power                                       | IN DB | summed ship hit points
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MILITARY — units (new_combat_unit_manager)
+# ══════════════════════════════════════════════════════════════════════════════
+unit.total_manpower         | Total manpower               | new_combat_unit_manager.database[*].current_manpower           | NEW | SUM per country; finer than unit count
+unit.avg_veterancy          | Avg unit veterancy           | new_combat_unit_manager.database[*].current_veterancy_level    | NEW | AVG per country; 0–4
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MILITARY — formations (military_formation_manager)
+# ══════════════════════════════════════════════════════════════════════════════
+formation.count             | Military formations          | military_formation_manager.database[*]                         | NEW | count of armies+fleets per country
+formation.avg_organization  | Avg formation organization   | military_formation_manager.database[*].organization            | NEW | AVG per country; 0–100
+
+# ══════════════════════════════════════════════════════════════════════════════
+# POPULATION (fact_pop — aggregated per snapshot, filterable by pop_type / religion)
+# NOTE: fact_pop is per state; no per-country breakdown without state→country map.
+# state→country IS available in save (states.database[*].country) but not yet extracted.
+# ══════════════════════════════════════════════════════════════════════════════
+pop.size                    | Pop size                     | fact_pop.pop_size                                              | IN DB | filterable by [pop_type], [religion]
+pop.literate                | Literate count               | fact_pop.literate                                              | IN DB | filterable by [pop_type], [religion]
+pop.count                   | Pop group count              | fact_pop.pop_count                                             | IN DB | filterable by [pop_type], [religion]
+pop.literacy_rate           | Pop literacy rate            | fact_pop (derived: literate/pop_size)                          | IN DB | filterable by [pop_type], [religion]
+
+# Per-pop fields not yet aggregated into fact_pop:
+pop.wealth                  | Avg pop wealth               | pops.database[*].wealth                                        | NEW | weighted avg by pop_size; filterable by [pop_type], [religion]
+pop.loyalists_and_radicals  | Net radical sentiment        | pops.database[*].loyalists_and_radicals                        | NEW | SUM; negative = more radicals
+pop.political_strength      | Pop political strength       | pops.database[*].political_strength                            | NEW | SUM per country
+pop.job_satisfaction        | Avg job satisfaction         | pops.database[*].job_satisfaction                              | NEW | weighted avg
+pop.food_security           | Avg food security            | pops.database[*].food_security.value                           | NEW | weighted avg; 0–1
+pop.acceptance_value        | Avg cultural acceptance      | pops.database[*].acceptance_data.acceptance_value              | NEW | weighted avg
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BUILDINGS (fact_building — aggregated per snapshot, filterable by building type)
+# NOTE: fact_building is per state; no per-country breakdown without state→country map.
+# ══════════════════════════════════════════════════════════════════════════════
+building.levels             | Building levels              | fact_building.levels                                           | IN DB | SUM; filterable by [building_type]
+building.count              | Building count               | fact_building.building_count                                   | IN DB | filterable by [building_type]
+
+# Per-building fields not yet aggregated:
+building.staffing           | Avg staffing rate            | building_manager.database[*].staffing                          | NEW | AVG; 0–1; filterable by [building_type]
+building.throughput         | Avg throughput               | building_manager.database[*].throughput                        | NEW | AVG; filterable by [building_type]
+building.salary_rate        | Total salary paid            | building_manager.database[*].salary_rate                       | NEW | SUM per country
+building.goods_sales        | Total goods sales            | building_manager.database[*].goods_sales                       | NEW | SUM per country
+building.goods_cost         | Total goods cost             | building_manager.database[*].goods_cost                        | NEW | SUM per country
+building.profit             | Total building profit        | building_manager.database[*].profit_after_reserves             | NEW | SUM per country
+building.cash_reserves      | Total building cash reserves | building_manager.database[*].cash_reserves                     | NEW | SUM per country
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BUILDING OWNERSHIP (building_ownership_manager)
+# ══════════════════════════════════════════════════════════════════════════════
+ownership.levels_owned      | Building levels owned        | building_ownership_manager.database[*].levels (identity.country=X) | NEW | SUM; includes foreign-owned buildings
+
+# ══════════════════════════════════════════════════════════════════════════════
+# INTEREST GROUPS (interest_groups — filterable by [ig_type])
+# ══════════════════════════════════════════════════════════════════════════════
+ig.clout                    | IG clout                     | interest_groups.database[*].clout                              | NEW | 0–1; filterable by [ig_type]
+ig.political_strength       | IG political strength        | interest_groups.database[*].political_strength                 | NEW | filterable by [ig_type]
+ig.radicals_pol_str         | IG radical pol. strength     | interest_groups.database[*].radicals_political_strength        | NEW | filterable by [ig_type]
+ig.loyalists_pol_str        | IG loyalist pol. strength    | interest_groups.database[*].loyalists_political_strength       | NEW | filterable by [ig_type]
+ig.approval                 | IG approval                  | interest_groups.database[*].approval                           | NEW | 0–100; filterable by [ig_type]
+ig.in_government            | IGs in government (count)    | interest_groups.database[*].in_government                      | NEW | count of "yes" per country
+
+# ══════════════════════════════════════════════════════════════════════════════
+# STATES (states — aggregated to country via states.database[*].country)
+# ══════════════════════════════════════════════════════════════════════════════
+state.count                 | State count                  | states.database[*] (count per country)                         | NEW | equivalent to country.state_count
+state.incorporated_count    | Incorporated states          | states.database[*].incorporation=1                             | NEW | count of incorporated states per country
+state.infrastructure        | Total infrastructure         | states.database[*].infrastructure                              | NEW | SUM per country
+state.infrastructure_usage  | Total infra usage            | states.database[*].infrastructure_usage                        | NEW | SUM per country
+state.trade_capacity        | Total trade capacity         | states.database[*].trade_capacity                              | NEW | SUM per country
+state.trade_capacity_usage  | Trade capacity used          | states.database[*].trade_capacity_usage                        | NEW | SUM per country
+state.avg_wage              | Avg state wage               | states.database[*].wage                                        | NEW | AVG per country
+state.arable_land           | Total arable land            | states.database[*].arable_land                                 | NEW | SUM per country
+
+# ══════════════════════════════════════════════════════════════════════════════
+# STATE REGIONS (state_region_manager — aggregated to country via state→country)
+# ══════════════════════════════════════════════════════════════════════════════
+state_region.pollution      | Total pollution              | state_region_manager.database[*].pollution                     | NEW | SUM per country (or global)
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TECHNOLOGY (technology — per country)
+# ══════════════════════════════════════════════════════════════════════════════
+tech.acquired_count         | Technologies researched      | technology.database[*].acquired_technologies (list length)     | NEW | count per country
+
+# ══════════════════════════════════════════════════════════════════════════════
+# COMPANIES (companies — per country)
+# ══════════════════════════════════════════════════════════════════════════════
+company.count               | Company count                | companies.database[*].country                                  | NEW | count per country
+company.profit              | Total company profit         | companies.database[*].profit_trend (current value)             | NEW | SUM per country
+company.revenue             | Total company revenue        | companies.database[*].revenue_trend (current value)            | NEW | SUM per country
+
+# ══════════════════════════════════════════════════════════════════════════════
+# DIPLOMATIC / POLITICAL
+# ══════════════════════════════════════════════════════════════════════════════
+pact.count                  | Active pacts                 | pacts.database[*]                                              | NEW | total active pacts per country
+pact.rivals                 | Rivalries                    | pacts.database[*].action=rivalry                               | NEW | count per country
+pact.puppets                | Puppets held                 | pacts.database[*].action=puppet                                | NEW | count where country is overlord
+pact.protectorates          | Protectorates                | pacts.database[*].action=protectorate                          | NEW |
+pact.embargoes              | Embargoes                    | pacts.database[*].action=embargo                               | NEW |
+treaty.count                | Treaty articles              | treaty_article_manager.database[*]                             | NEW | count per country
+diplo.active_plays          | Active diplomatic plays      | diplomatic_plays.database[*]                                   | NEW | count where country is initiator or target
+political.movement_count    | Political movements          | political_movement_manager.database[*].country                 | NEW | count of active movements per country
+political.radicalism        | Max movement radicalism      | political_movement_manager.database[*].radicalism               | NEW | max radicalism across movements per country
+civil_war.count             | Active civil wars            | civil_war.database[*].origin_country                           | NEW | count per country
+civil_war.progress          | Civil war progress           | civil_war.database[*].progress                                 | NEW | 0–1
+party.active_count          | Active parties               | parties.countries[*].active[]                                  | NEW | count of active parties per country
+decree.count                | Active decrees               | decree_manager.database[*].owner                               | NEW | total active decrees per country
+
+# ══════════════════════════════════════════════════════════════════════════════
+# WAR / CONFLICT
+# ══════════════════════════════════════════════════════════════════════════════
+war.active_count            | Active wars                  | war_manager.database[*] where dead≠yes                         | NEW | count of ongoing wars per country
+battle.count                | Battles fought               | battle_manager.database[*].battle_data.[attacker|defender]     | NEW | count per country per snapshot
+
+# ══════════════════════════════════════════════════════════════════════════════
+# FAMINES
+# ══════════════════════════════════════════════════════════════════════════════
+famine.count                | Active famines               | famine_manager.database[*] (via state→country)                 | NEW | count per country
+famine.deaths               | Famine deaths                | famine_manager.database[*].num_deaths                          | NEW | SUM per country
+famine.birth_deficit        | Famine birth deficit         | famine_manager.database[*].num_births                          | NEW | SUM (negative = lost births)
+
+# ══════════════════════════════════════════════════════════════════════════════
+# POWER BLOCS (power_bloc_manager)
+# ══════════════════════════════════════════════════════════════════════════════
+bloc.cohesion               | Power bloc cohesion          | power_bloc_manager.database[*].cohesion                        | NEW | 0–100; filterable by [bloc_name]
+bloc.mandate_progress       | Bloc mandate progress        | power_bloc_manager.database[*].mandate_progress                | NEW | filterable by [bloc_name]
+
+# ══════════════════════════════════════════════════════════════════════════════
+# STRAITS (strait_manager — per strait, filterable by [strait_definition])
+# Toll rates are ordinal: no_tolls < low_tolls < medium_tolls < high_tolls
+# ══════════════════════════════════════════════════════════════════════════════
+strait.first_toll_rate      | Strait toll rate (side 1)    | strait_manager.database[*].first_toll_rate                     | NEW | ordinal; filterable by [strait_name]
+strait.second_toll_rate     | Strait toll rate (side 2)    | strait_manager.database[*].second_toll_rate                    | NEW | ordinal; filterable by [strait_name]
+
+# ══════════════════════════════════════════════════════════════════════════════
+# STRAITS (strait_manager — per strait, filterable by [strait_definition])
+# ══════════════════════════════════════════════════════════════════════════════
+strait.first_toll_rate      | Strait toll rate (side 1)    | strait_manager.database[*].first_toll_rate                     | NEW | filterable by [strait]; categorical encoded as numeric (no_tolls/low/medium/high)
+strait.second_toll_rate     | Strait toll rate (side 2)    | strait_manager.database[*].second_toll_rate                    | NEW | filterable by [strait]
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MARKETS (market_manager — world-level, not per-country)
+# ══════════════════════════════════════════════════════════════════════════════
+market.goods_price          | World goods price            | market_manager.world_market.price_trend.channels[goods_id]     | NEW | filterable by [goods_type]; indexed by goods_id
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CULTURES (cultures — world-level, keyed by culture)
+# ══════════════════════════════════════════════════════════════════════════════
+culture.fervor              | Cultural fervor              | cultures.database[*].current_fervor                            | NEW | 0–100; filterable by [culture]
+culture.war_casualties      | Culture war casualties       | cultures.database[*].casualties_from_wars                      | NEW | cumulative; filterable by [culture]
+
+# ══════════════════════════════════════════════════════════════════════════════
+# GLOBAL COUNTERS (meta_data.counters + country_rankings)
+# ══════════════════════════════════════════════════════════════════════════════
+global.num_countries        | Country count (world)        | meta_data.counters.num_countries                               | NEW |
+global.wars                 | Cumulative wars started      | meta_data.counters.wars                                        | NEW |
+global.num_power_blocs      | Power bloc count (world)     | meta_data.counters.num_power_blocs                             | NEW |
+global.average_prestige     | World avg prestige           | country_rankings.average_prestige                              | NEW |
+global.highest_prestige     | World highest prestige       | country_rankings.highest_prestige                              | NEW |
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MOD-SPECIFIC — Realms of Exether script variables
+# ══════════════════════════════════════════════════════════════════════════════
+global.num_coups            | Coup attempts (total)        | variables.num_coups                                            | NEW |
+global.failed_coups         | Coups failed                 | variables.failed_coups                                         | NEW |
+global.successful_coups     | Coups succeeded              | variables.successful_coups                                     | NEW |
+global.mega_earthquakes     | Mega-earthquakes             | variables.number_of_mega_earthquakes                           | NEW | natural disaster count
+global.mega_floods          | Mega-floods                  | variables.number_of_mega_floods                                | NEW |
+global.mega_eruptions       | Mega-eruptions               | variables.number_of_mega_eruptions                             | NEW |
+global.veil_integrity       | Veil integrity               | variables.veil_integrity_var                                   | NEW | Realms of Exether core mechanic

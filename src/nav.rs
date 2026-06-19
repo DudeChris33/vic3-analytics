@@ -116,6 +116,79 @@ where
     Ok(last)
 }
 
+/// Read a container of scalars (reader positioned just inside it) and return the
+/// SUM of all top-level numeric scalars, consuming through the matching close.
+/// Nested containers are skipped. Suitable for budget `weekly_income`/`weekly_expenses`
+/// which are flat `{ v v v ... }` arrays.
+pub fn read_scalar_sum<RES, R>(r: &mut TokenReader<R>, _res: &RES) -> Result<f64>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    let mut depth = 0usize;
+    let mut sum = 0.0f64;
+    loop {
+        let tok = r.next()?.context("unterminated container")?;
+        match tok {
+            Token::Open => depth += 1,
+            Token::Close => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            _ if depth > 0 => {}
+            Token::F64(d) => sum += Vic3Flavor.visit_f64(d),
+            Token::F32(d) => sum += Vic3Flavor.visit_f32(d) as f64,
+            Token::I32(v) => sum += v as f64,
+            Token::I64(v) => sum += v as f64,
+            Token::U32(v) => sum += v as f64,
+            Token::U64(v) => sum += v as f64,
+            _ => {}
+        }
+    }
+    Ok(sum)
+}
+
+/// Read a Vic3 trend object (positioned inside it) and return each channel's most
+/// recent value, keyed by the channel id (e.g. goods_id for market prices). Unlike
+/// `read_trend_current` (in extract.rs) this keeps channels separate instead of
+/// summing them. Consumes through the trend object's close.
+pub fn read_trend_by_channel<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+) -> Result<std::collections::HashMap<i64, f64>>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    let mut out = std::collections::HashMap::new();
+    while let Some((key, val)) = next_entry(r, res)? {
+        match (key.as_str(), val) {
+            ("channels", Val::Object) => {
+                while let Some((cid, cv)) = next_entry(r, res)? {
+                    let Val::Object = cv else { continue };
+                    let channel_id: i64 = cid.parse().unwrap_or(-1);
+                    let mut last: Option<f64> = None;
+                    while let Some((ck, cvv)) = next_entry(r, res)? {
+                        match (ck.as_str(), cvv) {
+                            ("values", Val::Object) => last = read_last_scalar(r, res)?,
+                            (_, Val::Object) => r.skip_container()?,
+                            (_, Val::Scalar(..)) => {}
+                        }
+                    }
+                    if let Some(v) = last {
+                        out.insert(channel_id, v);
+                    }
+                }
+            }
+            (_, Val::Object) => r.skip_container()?,
+            (_, Val::Scalar(..)) => {}
+        }
+    }
+    Ok(out)
+}
+
 /// Within the current object, advance into the field named `target`, leaving the
 /// reader positioned inside that field's container. Skips preceding fields.
 pub fn enter<RES, R>(r: &mut TokenReader<R>, res: &RES, target: &str) -> Result<()>

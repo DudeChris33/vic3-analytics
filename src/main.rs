@@ -37,6 +37,14 @@ fn main() -> Result<()> {
         "gdp" => probe_gdp(&save),
         // dump <path...>  e.g. `dump building_manager database`
         "dump" => dump_db(DEFAULT_SAVE, &args[1..]),
+        // tree <path...>  recursively dump the first substantial entry under a path
+        "tree" => tree_db(DEFAULT_SAVE, &args[1..]),
+        // find <needle> [topkey]  recursively report paths of keys containing needle
+        "find" => find_keys(
+            DEFAULT_SAVE,
+            args.get(1).map(String::as_str).unwrap_or("country"),
+            args.get(2).map(String::as_str),
+        ),
         // cfield <field>  dump a named field of the first country
         "cfield" => probe_country_field(DEFAULT_SAVE, args.get(1).map(String::as_str).unwrap_or("states")),
         // scan <manager> <wanted_key>  find first DB entry containing wanted_key
@@ -60,6 +68,8 @@ fn main() -> Result<()> {
         // `load [count]` — count omitted loads all saves.
         "load" => load(args.get(1).and_then(|s| s.parse::<usize>().ok())),
         "query" => db::Db::open(DB_PATH)?.verify(),
+        // sql "<SELECT ...>"  run a read-only query against analysis.db (verification aid)
+        "sql" => run_sql(args.get(1).map(String::as_str).unwrap_or("SELECT 1")),
         // dashboard [port]  serve the analytics dashboard (default port 8787)
         "dashboard" => {
             let port = args.get(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(8787);
@@ -222,6 +232,265 @@ fn dump_db(save: &str, path: &[String]) -> Result<()> {
         }
     }
     anyhow::bail!("no substantial entry at path {}", path.join("."));
+}
+
+/// Discovery: descend `path`, then recursively render the first entry that has at
+/// least 8 immediate fields (skips minimal/water placeholder entries), down to a
+/// fixed depth with a per-level breadth cap. Reveals nested structure the shallow
+/// `dump`/`scan`/`nfield` probes can't see (e.g. owner refs buried 2-3 levels in).
+fn tree_db(save: &str, path: &[String]) -> Result<()> {
+    const MAX_DEPTH: usize = 4;
+    const MAX_BREADTH: usize = 30;
+    let resolver = tokens::load(TOKENS_PATH)?;
+    let data = std::fs::read(save).with_context(|| format!("reading {save}"))?;
+    let mut r = TokenReader::from_slice(&data);
+    for seg in path {
+        nav::enter(&mut r, &resolver, seg)?;
+    }
+    println!("path: {}\n", path.join("."));
+
+    while let Some((id, val)) = nav::next_entry(&mut r, &resolver)? {
+        let nav::Val::Object = val else { continue };
+        let mut out: Vec<String> = Vec::new();
+        render_tree(&mut r, &resolver, 1, MAX_DEPTH, MAX_BREADTH, &mut out)?;
+        // Count top-level (2-space-indented) fields to gauge substance.
+        let top = out.iter().filter(|l| l.starts_with("  ") && !l.starts_with("    ")).count();
+        if top >= 8 {
+            println!("first substantial entry id={id}:");
+            for l in &out {
+                println!("{l}");
+            }
+            return Ok(());
+        }
+    }
+    anyhow::bail!("no substantial entry at path {}", path.join("."));
+}
+
+/// Render a value/element token into a discovery string. Floats via Vic3Flavor.
+fn render_tok(tok: &Token, res: &impl TokenResolver) -> String {
+    use jomini::binary::BinaryFlavor;
+    match tok {
+        Token::Id(id) => res.resolve(*id).map(str::to_string).unwrap_or_else(|| format!("#{id}")),
+        Token::Quoted(s) | Token::Unquoted(s) => s.to_string(),
+        Token::I32(v) => v.to_string(),
+        Token::U32(v) => v.to_string(),
+        Token::I64(v) => v.to_string(),
+        Token::U64(v) => v.to_string(),
+        Token::Bool(b) => b.to_string(),
+        Token::F32(d) => format!("{:.5}", flavor::Vic3Flavor.visit_f32(*d)),
+        Token::F64(d) => format!("{:.5}", flavor::Vic3Flavor.visit_f64(*d)),
+        Token::Rgb(_) => "<rgb>".into(),
+        Token::Lookup(i) => i.to_string(),
+        Token::Open | Token::Close | Token::Equal => "?".into(),
+    }
+}
+
+/// Drain the rest of the current container (positioned inside it) without rendering.
+fn drain_container<R: std::io::Read>(r: &mut TokenReader<R>) -> Result<()> {
+    let mut depth = 0usize;
+    while let Some(tok) = r.next()? {
+        match tok {
+            Token::Open => depth += 1,
+            Token::Close => {
+                if depth == 0 {
+                    return Ok(());
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Recursively render one container (reader positioned inside it) via a raw-token
+/// state machine, consuming through its matching close. Unlike `nav::next_entry`
+/// this tolerates scalar arrays (`{ "a" "b" }`), object arrays, and mixed content
+/// by treating a scalar that is *not* followed by `=` as an array element.
+fn render_tree<R: std::io::Read>(
+    r: &mut TokenReader<R>,
+    res: &impl TokenResolver,
+    depth: usize,
+    max_depth: usize,
+    breadth: usize,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    let indent = "  ".repeat(depth);
+    // A scalar we've read but not yet classified as key (if `=` follows) or
+    // array element (if anything else follows).
+    let mut pending: Option<String> = None;
+    let mut n = 0usize;
+    loop {
+        let Some(tok) = r.next()? else { return Ok(()) };
+        match tok {
+            Token::Close => {
+                if let Some(p) = pending.take() {
+                    out.push(format!("{indent}- {p}"));
+                }
+                return Ok(());
+            }
+            Token::Equal => {
+                let key = pending.take().unwrap_or_else(|| "?".into());
+                let Some(val) = r.next()? else { return Ok(()) };
+                n += 1;
+                if n > breadth {
+                    if let Token::Open = val {
+                        drain_container(r)?;
+                    }
+                    drain_container(r)?;
+                    out.push(format!("{indent}...(more)"));
+                    return Ok(());
+                }
+                match val {
+                    Token::Open if depth >= max_depth => {
+                        drain_container(r)?;
+                        out.push(format!("{indent}{key} {{...}}"));
+                    }
+                    Token::Open => {
+                        out.push(format!("{indent}{key} {{"));
+                        render_tree(r, res, depth + 1, max_depth, breadth, out)?;
+                        out.push(format!("{indent}}}"));
+                    }
+                    other => out.push(format!("{indent}{key:<28} = {}", render_tok(&other, res))),
+                }
+            }
+            Token::Open => {
+                // Anonymous container (array element). Any pending scalar before it
+                // was a preceding array element.
+                if let Some(p) = pending.take() {
+                    out.push(format!("{indent}- {p}"));
+                }
+                n += 1;
+                if n > breadth || depth >= max_depth {
+                    drain_container(r)?;
+                    out.push(format!("{indent}{{...}}"));
+                } else {
+                    out.push(format!("{indent}{{"));
+                    render_tree(r, res, depth + 1, max_depth, breadth, out)?;
+                    out.push(format!("{indent}}}"));
+                }
+            }
+            scalar => {
+                // A previous pending scalar (if any) was an array element.
+                if let Some(p) = pending.take() {
+                    n += 1;
+                    if n <= breadth {
+                        out.push(format!("{indent}- {p}"));
+                    }
+                }
+                pending = Some(render_tok(&scalar, res));
+            }
+        }
+    }
+}
+
+/// Discovery: recursively walk the raw token stream (optionally under `topkey`)
+/// and report the dotted path of every key whose name contains `needle`
+/// (case-insensitive), with a scalar sample or `{obj}`/`[arr]` shape. Caps hits
+/// so a hit-heavy needle stays fast.
+fn find_keys(save: &str, needle: &str, topkey: Option<&str>) -> Result<()> {
+    const MAX_HITS: usize = 60;
+    let resolver = tokens::load(TOKENS_PATH)?;
+    let data = std::fs::read(save).with_context(|| format!("reading {save}"))?;
+    let mut r = TokenReader::from_slice(&data);
+    let mut prefix: Vec<String> = Vec::new();
+    if let Some(tk) = topkey {
+        nav::enter(&mut r, &resolver, tk)?;
+        prefix.push(tk.to_string());
+    }
+    let needle = needle.to_lowercase();
+    let mut hits: Vec<String> = Vec::new();
+    find_walk(&mut r, &resolver, &mut prefix, &needle, &mut hits, MAX_HITS)?;
+    println!("paths containing `{needle}`{}:", topkey.map(|t| format!(" under {t}")).unwrap_or_default());
+    for h in &hits {
+        println!("  {h}");
+    }
+    if hits.is_empty() {
+        println!("  (none)");
+    }
+    Ok(())
+}
+
+/// Raw-token recursive search. `path` is the current key stack. Records into `hits`
+/// any key matching `needle`. Tolerates scalar/object/mixed arrays like `render_tree`.
+fn find_walk<R: std::io::Read>(
+    r: &mut TokenReader<R>,
+    res: &impl TokenResolver,
+    path: &mut Vec<String>,
+    needle: &str,
+    hits: &mut Vec<String>,
+    max_hits: usize,
+) -> Result<()> {
+    let mut pending: Option<String> = None;
+    let mut arr_idx = 0usize;
+    loop {
+        if hits.len() >= max_hits {
+            return Ok(());
+        }
+        let Some(tok) = r.next()? else { return Ok(()) };
+        match tok {
+            Token::Close => return Ok(()),
+            Token::Equal => {
+                let key = pending.take().unwrap_or_else(|| "?".into());
+                let Some(val) = r.next()? else { return Ok(()) };
+                match val {
+                    Token::Open => {
+                        if key.to_lowercase().contains(needle) {
+                            hits.push(format!("{}.{key} {{obj}}", path.join(".")));
+                        }
+                        path.push(key);
+                        find_walk(r, res, path, needle, hits, max_hits)?;
+                        path.pop();
+                    }
+                    other => {
+                        if key.to_lowercase().contains(needle) {
+                            hits.push(format!("{}.{key} = {}", path.join("."), render_tok(&other, res)));
+                        }
+                    }
+                }
+            }
+            Token::Open => {
+                let _ = pending.take();
+                path.push(format!("[{arr_idx}]"));
+                arr_idx += 1;
+                find_walk(r, res, path, needle, hits, max_hits)?;
+                path.pop();
+            }
+            scalar => {
+                let _ = pending.take();
+                pending = Some(render_tok(&scalar, res));
+            }
+        }
+    }
+}
+
+/// Run an arbitrary read-only SQL query against `analysis.db` and print rows
+/// tab-separated. A verification aid for inspecting freshly-loaded columns.
+fn run_sql(query: &str) -> Result<()> {
+    use rusqlite::types::ValueRef;
+    let conn = rusqlite::Connection::open_with_flags(
+        DB_PATH,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .with_context(|| format!("opening {DB_PATH} read-only"))?;
+    let mut stmt = conn.prepare(query)?;
+    let ncol = stmt.column_count();
+    let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+    println!("{}", names.join("\t"));
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let cells: Vec<String> = (0..ncol)
+            .map(|i| match row.get_ref(i) {
+                Ok(ValueRef::Null) | Err(_) => "NULL".to_string(),
+                Ok(ValueRef::Integer(v)) => v.to_string(),
+                Ok(ValueRef::Real(v)) => format!("{v:.4}"),
+                Ok(ValueRef::Text(t)) => String::from_utf8_lossy(t).to_string(),
+                Ok(ValueRef::Blob(_)) => "<blob>".to_string(),
+            })
+            .collect();
+        println!("{}", cells.join("\t"));
+    }
+    Ok(())
 }
 
 const INPUT_DIR: &str = "input_saves";

@@ -2,7 +2,7 @@
 	"game":	{
 		"save_on_exit":	false,
 		"show_nudity":	false,
-		"save_file_format":	"zip_text_all"
+		"save_file_format":	"text"
 	},
 	"Graphics":	{
 		"quality":	"medium"

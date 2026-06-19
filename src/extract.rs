@@ -27,6 +27,41 @@ pub struct CountryRecord {
     pub population: Option<f64>,
     pub avg_sol: Option<f64>,
     pub gold_reserves: Option<f64>,
+    // Group 1: pop_statistics breakdown.
+    pub population_lower: Option<f64>,
+    pub population_middle: Option<f64>,
+    pub population_upper: Option<f64>,
+    pub population_radicals: Option<f64>,
+    pub population_loyalists: Option<f64>,
+    pub pop_participants: Option<f64>,
+    pub primary_pop: Option<f64>,
+    pub workforce_salaried: Option<f64>,
+    pub workforce_subsist: Option<f64>,
+    pub workforce_unemployed: Option<f64>,
+    pub workforce_gov: Option<f64>,
+    pub workforce_military: Option<f64>,
+    pub workforce_laborer: Option<f64>,
+    pub total_wealth: Option<f64>,
+    // Group 2: budget.
+    pub weekly_income: Option<f64>,
+    pub weekly_expenses: Option<f64>,
+    pub base_wage: Option<f64>,
+    pub avg_productivity: Option<f64>,
+    pub credit: Option<f64>,
+    pub principal: Option<f64>,
+    pub investment_pool: Option<f64>,
+    // Group 3 rankings, Group 12 tech_count and Group 15 event counts reference
+    // countries by ref (different managers), so they are carried in their own
+    // collections and joined to fact_country via ref_to_id at load.
+}
+
+/// One country's ranking entry from the (flat-array) `country_rankings`.
+#[derive(Debug)]
+pub struct RankingRecord {
+    /// References a country by handle or low-24-bit index (resolved at load).
+    pub country_ref: i64,
+    pub score: Option<f64>,
+    pub prestige: Option<f64>,
 }
 
 /// One active law assigned to a country.
@@ -44,6 +79,23 @@ pub struct BuildingAgg {
     pub building_type: String,
     pub levels: i64,
     pub count: i64,
+    // Group 10 (staffing/throughput are AVG across the group; rest are SUM).
+    pub staffing: Option<f64>,
+    pub throughput: Option<f64>,
+    pub goods_cost: Option<f64>,
+    pub profit: Option<f64>,
+    pub income_taxes: Option<f64>,
+    pub dividends: Option<f64>,
+}
+
+/// One building-ownership entry (source: `building_ownership_manager.database[*]`).
+/// `owner_ref` = identity.country; `building_id` resolves to a state→country
+/// (the location) at load via the building→state map and `fact_state`.
+#[derive(Debug)]
+pub struct BuildingOwnershipRecord {
+    pub owner_ref: i64,
+    pub building_id: i64,
+    pub levels: f64,
 }
 
 /// Pops of one (type, culture, religion) in one state, aggregated.
@@ -56,6 +108,32 @@ pub struct PopAgg {
     pub size: f64,
     pub literate: f64,
     pub count: i64,
+    // Group 9 (pop_size-weighted avgs / sums; absent fields stay None).
+    pub wealth: Option<f64>,
+    pub political_strength: Option<f64>,
+    pub food_security: Option<f64>,
+    pub acceptance_value: Option<f64>,
+}
+
+/// One interest group of one country (source: `interest_groups.database[*]`).
+#[derive(Debug)]
+pub struct IgRecord {
+    pub country_ref: i64,
+    pub ig_type: String,
+    pub clout: Option<f64>,
+    pub radicals_pol_str: Option<f64>,
+    pub loyalists_pol_str: Option<f64>,
+    pub approval: Option<f64>,
+    pub in_government: Option<i64>,
+}
+
+/// Companies aggregated per country (source: `companies.database[*]`).
+#[derive(Debug)]
+pub struct CompanyAgg {
+    pub country_ref: i64,
+    pub count: i64,
+    pub profit: f64,
+    pub revenue: f64,
 }
 
 /// A state_region id -> human code (template name), for `dim_state`.
@@ -63,6 +141,22 @@ pub struct PopAgg {
 pub struct StateInfo {
     pub id: i64,
     pub code: String,
+}
+
+/// One owned-state instance per snapshot (source: `timed_modifiers.database[*]`).
+/// `state_id` matches `pops.location` / `building.state`; `country_ref` resolves
+/// (handle or low-24-bit index) to the owning country at load.
+#[derive(Debug)]
+pub struct StateRecord {
+    pub state_id: i64,
+    pub country_ref: Option<i64>,
+    pub incorporated: Option<i64>, // 0/1 from the `incorporation` float
+    pub infrastructure: Option<f64>,
+    pub infrastructure_usage: Option<f64>,
+    pub trade_capacity: Option<f64>,
+    pub trade_capacity_usage: Option<f64>,
+    pub wage: Option<f64>, // pop_statistics.wage
+    pub arable_land: Option<f64>,
 }
 
 /// Combat units aggregated per country, split army vs navy.
@@ -74,6 +168,72 @@ pub struct MilitaryAgg {
     pub navy_units: i64,
     pub army_power: f64,
     pub navy_power: f64,
+    // Group 5: combat-unit detail.
+    pub total_manpower: Option<f64>,
+    pub avg_veterancy: Option<f64>,
+    // Group 6: formation detail.
+    pub formation_count: Option<i64>,
+    pub avg_organization: Option<f64>,
+}
+
+/// A pact between two countries (source: `pacts.database[*]`).
+#[derive(Debug)]
+pub struct PactRecord {
+    pub country_ref: i64, // targets.first
+    pub action: String,
+    pub target_ref: Option<i64>, // targets.second
+}
+
+/// A civil war keyed by origin country (source: `civil_war.database[*]`).
+#[derive(Debug)]
+pub struct CivilWarRecord {
+    pub country_ref: i64,
+    pub progress: Option<f64>,
+}
+
+/// A political movement (source: `political_movement_manager.database[*]`).
+#[derive(Debug)]
+pub struct MovementRecord {
+    pub country_ref: i64,
+    pub radicalism: Option<f64>,
+}
+
+/// A famine, keyed by a state handle resolved to a country at load (Group 18).
+#[derive(Debug)]
+pub struct FamineRecord {
+    pub state_ref: i64,
+}
+
+/// A power bloc (source: `power_bloc_manager.database[*]`).
+#[derive(Debug)]
+pub struct PowerBlocRecord {
+    pub bloc_name: String,
+    pub leader_ref: Option<i64>,
+    pub cohesion: Option<f64>,
+}
+
+/// A strait (source: `strait_manager.database[*]`). Toll rates are raw token ids.
+#[derive(Debug)]
+pub struct StraitRecord {
+    pub definition: String,
+    pub first_toll: Option<i64>,
+    pub second_toll: Option<i64>,
+}
+
+/// Per-religion fervor / war casualties (source: `religion.database[*]`).
+#[derive(Debug)]
+pub struct CultureRecord {
+    pub name: String,
+    pub fervor: Option<f64>,
+    pub war_casualties: Option<f64>,
+}
+
+/// World-level counters for one snapshot (Group 13).
+#[derive(Debug, Default)]
+pub struct Globals {
+    pub avg_prestige: Option<f64>,
+    pub highest_prestige: Option<f64>,
+    pub war_count: Option<i64>,
 }
 
 /// Everything we lift out of a single save file.
@@ -85,7 +245,31 @@ pub struct SaveData {
     pub buildings: Vec<BuildingAgg>,
     pub pops: Vec<PopAgg>,
     pub states: Vec<StateInfo>,
+    pub state_facts: Vec<StateRecord>,
     pub military: Vec<MilitaryAgg>,
+    pub rankings: Vec<RankingRecord>,
+    pub interest_groups: Vec<IgRecord>,
+    pub companies: Vec<CompanyAgg>,
+    pub building_ownership: Vec<BuildingOwnershipRecord>,
+    /// building id -> state id (for resolving ownership location to a country).
+    pub building_state: HashMap<i64, i64>,
+    /// country ref -> count of acquired technologies (Group 12).
+    pub tech_counts: Vec<(i64, i64)>,
+    // Groups 13–22.
+    pub globals: Globals,
+    pub pacts: Vec<PactRecord>,
+    pub civil_wars: Vec<CivilWarRecord>,
+    pub movements: Vec<MovementRecord>,
+    pub famines: Vec<FamineRecord>,
+    pub power_blocs: Vec<PowerBlocRecord>,
+    pub straits: Vec<StraitRecord>,
+    pub market_prices: Vec<(i64, f64)>,
+    pub cultures: Vec<CultureRecord>,
+    // Group 15 per-country event counts (country ref -> count).
+    pub diplo_counts: HashMap<i64, i64>,
+    pub decree_counts: HashMap<i64, i64>,
+    pub treaty_counts: HashMap<i64, i64>,
+    pub party_counts: HashMap<i64, i64>,
 }
 
 /// Parse a save's raw bytes into a [`SaveData`].
@@ -97,6 +281,26 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
     let mut buildings: Option<Vec<BuildingAgg>> = None;
     let mut pops: Option<Vec<PopAgg>> = None;
     let mut states: Option<Vec<StateInfo>> = None;
+    let mut state_facts: Vec<StateRecord> = Vec::new();
+    let mut rankings: Vec<RankingRecord> = Vec::new();
+    let mut interest_groups: Vec<IgRecord> = Vec::new();
+    let mut companies: Vec<CompanyAgg> = Vec::new();
+    let mut building_ownership: Vec<BuildingOwnershipRecord> = Vec::new();
+    let mut building_state: HashMap<i64, i64> = HashMap::new();
+    let mut tech_counts: Vec<(i64, i64)> = Vec::new();
+    let mut globals = Globals::default();
+    let mut pacts: Vec<PactRecord> = Vec::new();
+    let mut civil_wars: Vec<CivilWarRecord> = Vec::new();
+    let mut movements: Vec<MovementRecord> = Vec::new();
+    let mut famines: Vec<FamineRecord> = Vec::new();
+    let mut power_blocs: Vec<PowerBlocRecord> = Vec::new();
+    let mut straits: Vec<StraitRecord> = Vec::new();
+    let mut market_prices: Vec<(i64, f64)> = Vec::new();
+    let mut cultures: Vec<CultureRecord> = Vec::new();
+    let mut diplo_counts: HashMap<i64, i64> = HashMap::new();
+    let mut decree_counts: HashMap<i64, i64> = HashMap::new();
+    let mut treaty_counts: HashMap<i64, i64> = HashMap::new();
+    let mut party_counts: HashMap<i64, i64> = HashMap::new();
 
     // Military is a join across managers, so we collect raw pieces during the
     // single pass and assemble `fact_military` afterwards:
@@ -110,9 +314,11 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
     let mut mil_employees: Vec<(i64, f64)> = Vec::new();
     let mut formation_country: HashMap<i64, i64> = HashMap::new();
     let mut ships: Vec<(i64, f64)> = Vec::new();
-    let mut seen_units = false;
-    let mut seen_formations = false;
-    let mut seen_ships = false;
+    // Group 5/6 detail accumulators (country_ref -> metric).
+    let mut unit_manpower: HashMap<i64, f64> = HashMap::new();
+    let mut unit_vet: HashMap<i64, (f64, i64)> = HashMap::new(); // (sum, count) for AVG
+    let mut formation_org: HashMap<i64, (f64, i64)> = HashMap::new(); // (sum, count) for AVG
+    let mut formation_count: HashMap<i64, i64> = HashMap::new();
 
     while let Some(tok) = r.next()? {
         let key = match tok {
@@ -152,10 +358,142 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
                     r.skip_container()?; // finish laws
                 }
             }
+            // `country_rankings` is a flat object (not a `database`): scalar
+            // `average_prestige`/`highest_prestige` plus a `country_rankings`
+            // array of per-country ranking entries.
+            "country_rankings" => {
+                if let Some(Token::Open) = value {
+                    let (avg, high, rk) = extract_rankings(&mut r, res)?;
+                    globals.avg_prestige = avg;
+                    globals.highest_prestige = high;
+                    rankings = rk;
+                }
+            }
+            "pacts" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    pacts = extract_pacts(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "civil_war" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    civil_wars = extract_civil_wars(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "political_movement_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    movements = extract_movements(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "famine_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    famines = extract_famines(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "power_bloc_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    power_blocs = extract_power_blocs(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "strait_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    straits = extract_straits(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "market_manager" => {
+                if let Some(Token::Open) = value {
+                    market_prices = extract_market_prices(&mut r, res)?;
+                    // extract_market_prices consumes the world_market subtree only;
+                    // skip the remainder of market_manager.
+                    r.skip_container()?;
+                }
+            }
+            "religion" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    cultures = extract_cultures(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "war_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    globals.war_count = Some(count_entries(&mut r, res)?);
+                    r.skip_container()?;
+                }
+            }
+            "diplomatic_plays" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    diplo_counts = count_by_country(&mut r, res, &["initiator", "target"])?;
+                    r.skip_container()?;
+                }
+            }
+            "decree_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    decree_counts = count_by_country(&mut r, res, &["owner"])?;
+                    r.skip_container()?;
+                }
+            }
+            "treaty_article_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    treaty_counts =
+                        count_by_country(&mut r, res, &["source_country", "target_country"])?;
+                    r.skip_container()?;
+                }
+            }
+            "parties" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    party_counts = count_by_country(&mut r, res, &["country"])?;
+                    r.skip_container()?;
+                }
+            }
+            "interest_groups" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    interest_groups = extract_interest_groups(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "companies" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    companies = extract_companies(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
             "building_manager" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    buildings = Some(extract_buildings(&mut r, res)?);
+                    buildings = Some(extract_buildings(&mut r, res, &mut building_state)?);
+                    r.skip_container()?;
+                }
+            }
+            "building_ownership_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    building_ownership = extract_building_ownership(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "technology" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    tech_counts = extract_technology(&mut r, res)?;
                     r.skip_container()?;
                 }
             }
@@ -173,19 +511,39 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
                     r.skip_container()?;
                 }
             }
+            // `timed_modifiers` is (in this mod) the owned-state-instance DB —
+            // the source of the state→country map and per-state metrics (Group 4).
+            "timed_modifiers" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    state_facts = extract_state_facts(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
             "new_combat_unit_manager" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    extract_combat_units(&mut r, res, &mut army_units, &mut building_country)?;
-                    seen_units = true;
+                    extract_combat_units(
+                        &mut r,
+                        res,
+                        &mut army_units,
+                        &mut building_country,
+                        &mut unit_manpower,
+                        &mut unit_vet,
+                    )?;
                     r.skip_container()?;
                 }
             }
             "military_formation_manager" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    extract_formations(&mut r, res, &mut formation_country)?;
-                    seen_formations = true;
+                    extract_formations(
+                        &mut r,
+                        res,
+                        &mut formation_country,
+                        &mut formation_org,
+                        &mut formation_count,
+                    )?;
                     r.skip_container()?;
                 }
             }
@@ -193,7 +551,6 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
                     extract_ships(&mut r, res, &mut ships)?;
-                    seen_ships = true;
                     r.skip_container()?;
                 }
             }
@@ -204,17 +561,10 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
             }
         }
 
-        if countries.is_some()
-            && laws.is_some()
-            && buildings.is_some()
-            && pops.is_some()
-            && states.is_some()
-            && seen_units
-            && seen_formations
-            && seen_ships
-        {
-            break; // have everything we need
-        }
+        // NOTE: no early break — we now extract managers spread across the whole
+        // file (country_rankings, and more in later groups), so we scan to EOF.
+        // The per-section cost is dominated by the sections we descend, not the
+        // cheap top-level skips, so a full pass is the safe, correct choice.
     }
 
     let military = assemble_military(
@@ -223,6 +573,10 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
         mil_employees,
         formation_country,
         ships,
+        unit_manpower,
+        unit_vet,
+        formation_org,
+        formation_count,
     );
 
     let date_raw = date_raw.context("no top-level `date` found")?;
@@ -238,17 +592,42 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
         buildings: buildings.unwrap_or_default(),
         pops: pops.unwrap_or_default(),
         states: states.unwrap_or_default(),
+        state_facts,
         military,
+        rankings,
+        interest_groups,
+        companies,
+        building_ownership,
+        building_state,
+        tech_counts,
+        globals,
+        pacts,
+        civil_wars,
+        movements,
+        famines,
+        power_blocs,
+        straits,
+        market_prices,
+        cultures,
+        diplo_counts,
+        decree_counts,
+        treaty_counts,
+        party_counts,
     })
 }
 
 /// Join the raw military pieces collected during the pass into per-country rows.
+#[allow(clippy::too_many_arguments)]
 fn assemble_military(
     army_units: HashMap<i64, i64>,
     building_country: HashMap<i64, i64>,
     mil_employees: Vec<(i64, f64)>,
     formation_country: HashMap<i64, i64>,
     ships: Vec<(i64, f64)>,
+    unit_manpower: HashMap<i64, f64>,
+    unit_vet: HashMap<i64, (f64, i64)>,
+    formation_org: HashMap<i64, (f64, i64)>,
+    formation_count: HashMap<i64, i64>,
 ) -> Vec<MilitaryAgg> {
     // country_ref -> (army_units, navy_units, army_power, navy_power)
     let mut acc: HashMap<i64, (i64, i64, f64, f64)> = HashMap::new();
@@ -270,13 +649,32 @@ fn assemble_military(
             e.3 += hp;
         }
     }
+    // Ensure countries that only appear in the Group 5/6 detail maps still get a row.
+    for cref in unit_manpower.keys().chain(formation_count.keys()) {
+        acc.entry(*cref).or_default();
+    }
     acc.into_iter()
-        .map(|(country_ref, (army_units, navy_units, army_power, navy_power))| MilitaryAgg {
-            country_ref,
-            army_units,
-            navy_units,
-            army_power,
-            navy_power,
+        .map(|(country_ref, (army_units, navy_units, army_power, navy_power))| {
+            let total_manpower = unit_manpower.get(&country_ref).copied();
+            let avg_veterancy = unit_vet
+                .get(&country_ref)
+                .filter(|(_, n)| *n > 0)
+                .map(|(sum, n)| sum / *n as f64);
+            let avg_organization = formation_org
+                .get(&country_ref)
+                .filter(|(_, n)| *n > 0)
+                .map(|(sum, n)| sum / *n as f64);
+            MilitaryAgg {
+                country_ref,
+                army_units,
+                navy_units,
+                army_power,
+                navy_power,
+                total_manpower,
+                avg_veterancy,
+                formation_count: formation_count.get(&country_ref).copied(),
+                avg_organization,
+            }
         })
         .collect()
 }
@@ -347,18 +745,48 @@ where
             ("gdp", Val::Object) => rec.gdp = read_trend_current(r, res)?,
             ("prestige", Val::Object) => rec.prestige = read_trend_current(r, res)?,
             ("literacy", Val::Object) => rec.literacy = read_trend_current(r, res)?,
-            ("budget", Val::Object) => {
-                let m = read_object_scalars(r, res, &["money"])?;
-                rec.gold_reserves = m.get("money").copied();
-            }
+            ("budget", Val::Object) => parse_budget(r, res, &mut rec)?,
             ("pop_statistics", Val::Object) => {
+                // Group 1: full strata/workforce breakdown. Absent keys (e.g.
+                // radicals/loyalists/gov/military workforce in this mod) → None.
                 let m = read_object_scalars(
                     r,
                     res,
-                    &["population_by_strata", "primary_cultures_standard_of_living"],
+                    &[
+                        "population_by_strata",
+                        "primary_cultures_standard_of_living",
+                        "population_lower_strata",
+                        "population_middle_strata",
+                        "population_upper_strata",
+                        "population_radicals",
+                        "population_loyalists",
+                        "population_political_participants",
+                        "primary_cultures_population",
+                        "population_salaried_workforce",
+                        "population_subsisting_workforce",
+                        "population_unemployed_workforce",
+                        "population_government_workforce",
+                        "population_military_workforce",
+                        "population_laborer_workforce",
+                        "total_wealth",
+                    ],
                 )?;
                 rec.population = m.get("population_by_strata").copied();
                 rec.avg_sol = m.get("primary_cultures_standard_of_living").copied();
+                rec.population_lower = m.get("population_lower_strata").copied();
+                rec.population_middle = m.get("population_middle_strata").copied();
+                rec.population_upper = m.get("population_upper_strata").copied();
+                rec.population_radicals = m.get("population_radicals").copied();
+                rec.population_loyalists = m.get("population_loyalists").copied();
+                rec.pop_participants = m.get("population_political_participants").copied();
+                rec.primary_pop = m.get("primary_cultures_population").copied();
+                rec.workforce_salaried = m.get("population_salaried_workforce").copied();
+                rec.workforce_subsist = m.get("population_subsisting_workforce").copied();
+                rec.workforce_unemployed = m.get("population_unemployed_workforce").copied();
+                rec.workforce_gov = m.get("population_government_workforce").copied();
+                rec.workforce_military = m.get("population_military_workforce").copied();
+                rec.workforce_laborer = m.get("population_laborer_workforce").copied();
+                rec.total_wealth = m.get("total_wealth").copied();
             }
             // Any other container we don't care about: skip it whole.
             (_, Val::Object) => r.skip_container()?,
@@ -373,42 +801,248 @@ where
     }
 }
 
-/// Iterate `building_manager.database`; aggregate levels & counts per (state, type).
-fn extract_buildings<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<BuildingAgg>>
+/// Parse a country `budget` object (positioned inside it). `weekly_income` and
+/// `weekly_expenses` are flat scalar arrays (summed); the rest are scalars.
+/// `principal`/`investment_pool` are absent in this mod and stay None.
+fn parse_budget<RES, R>(r: &mut TokenReader<R>, res: &RES, rec: &mut CountryRecord) -> Result<()>
 where
     RES: TokenResolver,
     R: std::io::Read,
 {
-    let mut agg: HashMap<(i64, String), (i64, i64)> = HashMap::new();
-    while let Some((_id, val)) = nav::next_entry(r, res)? {
+    while let Some((key, val)) = nav::next_entry(r, res)? {
+        match (key.as_str(), val) {
+            ("weekly_income", Val::Object) => rec.weekly_income = Some(nav::read_scalar_sum(r, res)?),
+            ("weekly_expenses", Val::Object) => {
+                rec.weekly_expenses = Some(nav::read_scalar_sum(r, res)?)
+            }
+            ("money", Val::Scalar(s, _)) => rec.gold_reserves = s.parse().ok(),
+            ("base_wage", Val::Scalar(s, _)) => rec.base_wage = s.parse().ok(),
+            ("average_productivity", Val::Scalar(s, _)) => rec.avg_productivity = s.parse().ok(),
+            ("credit", Val::Scalar(s, _)) => rec.credit = s.parse().ok(),
+            ("principal", Val::Scalar(s, _)) => rec.principal = s.parse().ok(),
+            ("investment_pool", Val::Scalar(s, _)) => rec.investment_pool = s.parse().ok(),
+            (_, Val::Object) => r.skip_container()?,
+            (_, Val::Scalar(..)) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Parse the flat-object `country_rankings` (positioned inside it): scalar
+/// `average_prestige`/`highest_prestige` (Group 13 globals) and a `country_rankings`
+/// array of per-country ranking entries (Group 3).
+fn extract_rankings<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+) -> Result<(Option<f64>, Option<f64>, Vec<RankingRecord>)>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    let mut avg: Option<f64> = None;
+    let mut high: Option<f64> = None;
+    while let Some((key, val)) = nav::next_entry(r, res)? {
+        match (key.as_str(), val) {
+            ("average_prestige", Val::Scalar(s, _)) => avg = s.parse().ok(),
+            ("highest_prestige", Val::Scalar(s, _)) => high = s.parse().ok(),
+            // The inner array is a sequence of *unkeyed* objects, so we step over
+            // its braces with the raw reader and parse each element via `next_entry`.
+            ("country_rankings", Val::Object) => loop {
+                match r.next()? {
+                    None | Some(Token::Close) => break,
+                    Some(Token::Open) => {
+                        let mut country: Option<i64> = None;
+                        let mut score: Option<f64> = None;
+                        let mut prestige: Option<f64> = None;
+                        while let Some((k, v)) = nav::next_entry(r, res)? {
+                            match (k.as_str(), v) {
+                                ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                                ("score", Val::Scalar(s, _)) => score = s.parse().ok(),
+                                ("prestige", Val::Scalar(s, _)) => prestige = s.parse().ok(),
+                                (_, Val::Object) => r.skip_container()?,
+                                (_, Val::Scalar(..)) => {}
+                            }
+                        }
+                        if let Some(country_ref) = country {
+                            out.push(RankingRecord { country_ref, score, prestige });
+                        }
+                    }
+                    _ => {} // stray scalar between elements — ignore
+                }
+            },
+            (_, Val::Object) => r.skip_container()?,
+            (_, Val::Scalar(..)) => {}
+        }
+    }
+    Ok((avg, high, out))
+}
+
+/// Iterate `building_manager.database`; aggregate levels & counts per (state, type).
+fn extract_buildings<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+    building_state: &mut HashMap<i64, i64>,
+) -> Result<Vec<BuildingAgg>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    #[derive(Default)]
+    struct Acc {
+        levels: i64,
+        count: i64,
+        staffing_sum: f64,
+        throughput_sum: f64,
+        goods_cost: f64,
+        profit: f64,
+        income_taxes: f64,
+        dividends: f64,
+    }
+    let mut agg: HashMap<(i64, String), Acc> = HashMap::new();
+    while let Some((id, val)) = nav::next_entry(r, res)? {
         let Val::Object = val else { continue };
+        let building_id: i64 = id.parse().unwrap_or(-1);
         let mut btype: Option<String> = None;
         let mut state: Option<i64> = None;
         let mut levels: i64 = 0;
+        let (mut staffing, mut throughput) = (0.0f64, 0.0f64);
+        let (mut goods_cost, mut profit, mut income_taxes, mut dividends) =
+            (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("building", Val::Scalar(s, _)) => btype = Some(s),
                 ("state", Val::Scalar(s, _)) => state = s.parse().ok(),
                 ("levels", Val::Scalar(s, _)) => levels = s.parse().unwrap_or(0),
+                ("staffing", Val::Scalar(s, _)) => staffing = s.parse().unwrap_or(0.0),
+                ("throughput", Val::Scalar(s, _)) => throughput = s.parse().unwrap_or(0.0),
+                ("goods_cost", Val::Scalar(s, _)) => goods_cost = s.parse().unwrap_or(0.0),
+                ("profit_after_investments", Val::Scalar(s, _)) => profit = s.parse().unwrap_or(0.0),
+                ("income_taxes", Val::Scalar(s, _)) => income_taxes = s.parse().unwrap_or(0.0),
+                ("dividends", Val::Scalar(s, _)) => dividends = s.parse().unwrap_or(0.0),
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
         }
-        if let (Some(bt), Some(st)) = (btype, state) {
-            let e = agg.entry((st, bt)).or_insert((0, 0));
-            e.0 += levels;
-            e.1 += 1;
+        if let Some(st) = state {
+            if building_id >= 0 {
+                building_state.insert(building_id, st);
+            }
+            if let Some(bt) = btype {
+                let e = agg.entry((st, bt)).or_default();
+                e.levels += levels;
+                e.count += 1;
+                e.staffing_sum += staffing;
+                e.throughput_sum += throughput;
+                e.goods_cost += goods_cost;
+                e.profit += profit;
+                e.income_taxes += income_taxes;
+                e.dividends += dividends;
+            }
         }
     }
     Ok(agg
         .into_iter()
-        .map(|((state_id, building_type), (levels, count))| BuildingAgg {
-            state_id,
-            building_type,
-            levels,
-            count,
+        .map(|((state_id, building_type), a)| {
+            let n = a.count.max(1) as f64;
+            BuildingAgg {
+                state_id,
+                building_type,
+                levels: a.levels,
+                count: a.count,
+                staffing: Some(a.staffing_sum / n),
+                throughput: Some(a.throughput_sum / n),
+                goods_cost: Some(a.goods_cost),
+                profit: Some(a.profit),
+                income_taxes: Some(a.income_taxes),
+                dividends: Some(a.dividends),
+            }
         })
         .collect())
+}
+
+/// Iterate `building_ownership_manager.database`; one record per ownership entry
+/// (`identity.country` = owner, `building` id, `levels`).
+fn extract_building_ownership<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+) -> Result<Vec<BuildingOwnershipRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut owner: Option<i64> = None;
+        let mut building: Option<i64> = None;
+        let mut levels = 0.0f64;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("levels", Val::Scalar(s, _)) => levels = s.parse().unwrap_or(0.0),
+                ("building", Val::Scalar(s, _)) => building = s.parse().ok(),
+                ("identity", Val::Object) => {
+                    // identity = { country = <ref> }
+                    let m = read_object_scalars(r, res, &["country"])?;
+                    owner = m.get("country").map(|v| *v as i64);
+                }
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let (Some(owner_ref), Some(building_id)) = (owner, building) {
+            out.push(BuildingOwnershipRecord { owner_ref, building_id, levels });
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `technology.database`; count acquired technologies per country. Each
+/// entry has `country` plus an `acquired_technologies` array of `{technology,..}`.
+fn extract_technology<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<(i64, i64)>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut tech_count: i64 = 0;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                // The array form: count its `{...}` elements with the raw reader.
+                ("acquired_technologies", Val::Object) => {
+                    let mut depth = 0usize;
+                    loop {
+                        match r.next()? {
+                            None => break,
+                            Some(Token::Open) => {
+                                if depth == 0 {
+                                    tech_count += 1;
+                                }
+                                depth += 1;
+                            }
+                            Some(Token::Close) => {
+                                if depth == 0 {
+                                    break;
+                                }
+                                depth -= 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(c) = country {
+            out.push((c, tech_count));
+        }
+    }
+    Ok(out)
 }
 
 /// Iterate `pops.database`; aggregate size/literacy/count per (state, type,
@@ -424,7 +1058,18 @@ where
     R: std::io::Read,
 {
     type Key = (i64, String, i64, String);
-    let mut agg: HashMap<Key, (f64, f64, i64)> = HashMap::new();
+    // (size, literate, count, wealth_w, polstr, fs_w, acc_w) — *_w are size-weighted sums.
+    #[derive(Default)]
+    struct Acc {
+        size: f64,
+        literate: f64,
+        count: i64,
+        wealth_w: f64,
+        polstr: f64,
+        fs_w: f64,
+        acc_w: f64,
+    }
+    let mut agg: HashMap<Key, Acc> = HashMap::new();
     while let Some((_id, val)) = nav::next_entry(r, res)? {
         let Val::Object = val else { continue };
         let mut pop_type = String::new();
@@ -433,6 +1078,8 @@ where
         let mut religion = String::new();
         let mut workplace: Option<i64> = None;
         let (mut workforce, mut dependents, mut literate) = (0.0f64, 0.0f64, 0.0f64);
+        let (mut wealth, mut polstr, mut food_sec, mut acceptance) =
+            (None::<f64>, 0.0f64, None::<f64>, None::<f64>);
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("type", Val::Scalar(s, _)) => pop_type = s,
@@ -443,6 +1090,12 @@ where
                 ("workforce", Val::Scalar(s, _)) => workforce = s.parse().unwrap_or(0.0),
                 ("dependents", Val::Scalar(s, _)) => dependents = s.parse().unwrap_or(0.0),
                 ("num_literate", Val::Scalar(s, _)) => literate = s.parse().unwrap_or(0.0),
+                ("wealth", Val::Scalar(s, _)) => wealth = s.parse().ok(),
+                ("political_strength", Val::Scalar(s, _)) => polstr = s.parse().unwrap_or(0.0),
+                // `food_security` and `acceptance_data` are scalars here; the dup
+                // `food_security` object occurrence is skipped by the catch-all.
+                ("food_security", Val::Scalar(s, _)) => food_sec = s.parse().ok(),
+                ("acceptance_data", Val::Scalar(s, _)) => acceptance = s.parse().ok(),
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
@@ -452,22 +1105,40 @@ where
             mil_employees.push((workplace.unwrap(), size));
         }
         if let Some(loc) = location {
-            let e = agg.entry((loc, pop_type, culture_id, religion)).or_insert((0.0, 0.0, 0));
-            e.0 += size;
-            e.1 += literate;
-            e.2 += 1;
+            let e = agg.entry((loc, pop_type, culture_id, religion)).or_default();
+            e.size += size;
+            e.literate += literate;
+            e.count += 1;
+            e.polstr += polstr;
+            if let Some(w) = wealth {
+                e.wealth_w += w * size;
+            }
+            if let Some(f) = food_sec {
+                e.fs_w += f * size;
+            }
+            if let Some(a) = acceptance {
+                e.acc_w += a * size;
+            }
         }
     }
     Ok(agg
         .into_iter()
-        .map(|((state_id, pop_type, culture_id, religion), (size, literate, count))| PopAgg {
-            state_id,
-            pop_type,
-            culture_id,
-            religion,
-            size,
-            literate,
-            count,
+        .map(|((state_id, pop_type, culture_id, religion), a)| {
+            // Weighted averages share the group's total pop_size as denominator.
+            let wavg = |num: f64| if a.size > 0.0 { Some(num / a.size) } else { None };
+            PopAgg {
+                state_id,
+                pop_type,
+                culture_id,
+                religion,
+                size: a.size,
+                literate: a.literate,
+                count: a.count,
+                wealth: wavg(a.wealth_w),
+                political_strength: Some(a.polstr),
+                food_security: wavg(a.fs_w),
+                acceptance_value: wavg(a.acc_w),
+            }
         })
         .collect())
 }
@@ -479,6 +1150,8 @@ fn extract_combat_units<RES, R>(
     res: &RES,
     army_units: &mut HashMap<i64, i64>,
     building_country: &mut HashMap<i64, i64>,
+    unit_manpower: &mut HashMap<i64, f64>,
+    unit_vet: &mut HashMap<i64, (f64, i64)>,
 ) -> Result<()>
 where
     RES: TokenResolver,
@@ -488,16 +1161,26 @@ where
         let Val::Object = val else { continue };
         let mut country: Option<i64> = None;
         let mut building: Option<i64> = None;
+        let mut manpower = 0.0f64;
+        let mut veterancy: Option<f64> = None;
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
                 ("building", Val::Scalar(s, _)) => building = s.parse().ok(),
+                ("current_manpower", Val::Scalar(s, _)) => manpower = s.parse().unwrap_or(0.0),
+                ("current_veterancy_level", Val::Scalar(s, _)) => veterancy = s.parse().ok(),
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
         }
         if let Some(c) = country {
             *army_units.entry(c).or_insert(0) += 1;
+            *unit_manpower.entry(c).or_insert(0.0) += manpower;
+            if let Some(v) = veterancy {
+                let e = unit_vet.entry(c).or_insert((0.0, 0));
+                e.0 += v;
+                e.1 += 1;
+            }
             if let Some(b) = building {
                 building_country.entry(b).or_insert(c);
             }
@@ -512,6 +1195,8 @@ fn extract_formations<RES, R>(
     r: &mut TokenReader<R>,
     res: &RES,
     formation_country: &mut HashMap<i64, i64>,
+    formation_org: &mut HashMap<i64, (f64, i64)>,
+    formation_count: &mut HashMap<i64, i64>,
 ) -> Result<()>
 where
     RES: TokenResolver,
@@ -521,15 +1206,23 @@ where
         let Val::Object = val else { continue };
         let formation_id: i64 = id.parse().unwrap_or(-1);
         let mut country: Option<i64> = None;
+        let mut organization: Option<f64> = None;
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("organization", Val::Scalar(s, _)) => organization = s.parse().ok(),
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
         }
         if let Some(c) = country {
             formation_country.insert(formation_id, c);
+            *formation_count.entry(c).or_insert(0) += 1;
+            if let Some(o) = organization {
+                let e = formation_org.entry(c).or_insert((0.0, 0));
+                e.0 += o;
+                e.1 += 1;
+            }
         }
     }
     Ok(())
@@ -586,6 +1279,432 @@ where
         }
     }
     Ok(out)
+}
+
+/// Iterate `interest_groups.database`; one record per IG. `ig_type` is the
+/// `definition` token; `political_strength` is derived = radicals + loyalists.
+fn extract_interest_groups<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<IgRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut ig_type: Option<String> = None;
+        let mut clout: Option<f64> = None;
+        let mut radicals: Option<f64> = None;
+        let mut loyalists: Option<f64> = None;
+        let mut approval: Option<f64> = None;
+        let mut in_gov: Option<i64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("definition", Val::Scalar(s, _)) => ig_type = Some(s),
+                ("clout", Val::Scalar(s, _)) => clout = s.parse().ok(),
+                ("radicals_political_strength", Val::Scalar(s, _)) => radicals = s.parse().ok(),
+                ("loyalists_political_strength", Val::Scalar(s, _)) => loyalists = s.parse().ok(),
+                ("approval", Val::Scalar(s, _)) => approval = s.parse().ok(),
+                ("in_government", Val::Scalar(s, _)) => in_gov = Some((s == "true") as i64),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let (Some(country_ref), Some(ig_type)) = (country, ig_type) {
+            out.push(IgRecord {
+                country_ref,
+                ig_type,
+                clout,
+                radicals_pol_str: radicals,
+                loyalists_pol_str: loyalists,
+                approval,
+                in_government: in_gov,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `companies.database`; aggregate count + current profit/revenue per
+/// country. `profit_trend`/`revenue_trend` use the same trend format as gdp.
+fn extract_companies<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<CompanyAgg>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut agg: HashMap<i64, (i64, f64, f64)> = HashMap::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut profit = 0.0f64;
+        let mut revenue = 0.0f64;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("profit_trend", Val::Object) => {
+                    profit = read_trend_current(r, res)?.unwrap_or(0.0)
+                }
+                ("revenue_trend", Val::Object) => {
+                    revenue = read_trend_current(r, res)?.unwrap_or(0.0)
+                }
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(c) = country {
+            let e = agg.entry(c).or_insert((0, 0.0, 0.0));
+            e.0 += 1;
+            e.1 += profit;
+            e.2 += revenue;
+        }
+    }
+    Ok(agg
+        .into_iter()
+        .map(|(country_ref, (count, profit, revenue))| CompanyAgg {
+            country_ref,
+            count,
+            profit,
+            revenue,
+        })
+        .collect())
+}
+
+/// Iterate `timed_modifiers.database` (owned-state instances); collect the
+/// state→country ref plus per-state metrics. Entry id is the state id used by
+/// pops/buildings. `wage` lives in a nested `pop_statistics` sub-object.
+fn extract_state_facts<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<StateRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut rec = StateRecord {
+            state_id: id.parse().unwrap_or(-1),
+            country_ref: None,
+            incorporated: None,
+            infrastructure: None,
+            infrastructure_usage: None,
+            trade_capacity: None,
+            trade_capacity_usage: None,
+            wage: None,
+            arable_land: None,
+        };
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("country", Val::Scalar(s, _)) => rec.country_ref = s.parse().ok(),
+                ("incorporation", Val::Scalar(s, _)) => {
+                    rec.incorporated = s.parse::<f64>().ok().map(|x| if x >= 0.5 { 1 } else { 0 })
+                }
+                ("infrastructure", Val::Scalar(s, _)) => rec.infrastructure = s.parse().ok(),
+                ("infrastructure_usage", Val::Scalar(s, _)) => {
+                    rec.infrastructure_usage = s.parse().ok()
+                }
+                ("trade_capacity", Val::Scalar(s, _)) => rec.trade_capacity = s.parse().ok(),
+                ("trade_capacity_usage", Val::Scalar(s, _)) => {
+                    rec.trade_capacity_usage = s.parse().ok()
+                }
+                ("arable_land", Val::Scalar(s, _)) => rec.arable_land = s.parse().ok(),
+                ("pop_statistics", Val::Object) => {
+                    let m = read_object_scalars(r, res, &["wage"])?;
+                    rec.wage = m.get("wage").copied();
+                }
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        out.push(rec);
+    }
+    Ok(out)
+}
+
+/// Iterate `pacts.database`; one record per pact. The two countries live under a
+/// `targets` sub-object (`first`/`second`); `action` is the pact type.
+fn extract_pacts<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<PactRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut action: Option<String> = None;
+        let mut first: Option<i64> = None;
+        let mut second: Option<i64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("action", Val::Scalar(s, _)) => action = Some(s),
+                ("targets", Val::Object) => {
+                    let m = read_object_scalars(r, res, &["first", "second"])?;
+                    first = m.get("first").map(|v| *v as i64);
+                    second = m.get("second").map(|v| *v as i64);
+                }
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let (Some(country_ref), Some(action)) = (first, action) {
+            out.push(PactRecord { country_ref, action, target_ref: second });
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `civil_war.database`; one record per civil war (origin + progress).
+fn extract_civil_wars<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<CivilWarRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut progress: Option<f64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("origin_country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("progress", Val::Scalar(s, _)) => progress = s.parse().ok(),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(country_ref) = country {
+            out.push(CivilWarRecord { country_ref, progress });
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `political_movement_manager.database`; one record per movement.
+fn extract_movements<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<MovementRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut radicalism: Option<f64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("radicalism", Val::Scalar(s, _)) => radicalism = s.parse().ok(),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(country_ref) = country {
+            out.push(MovementRecord { country_ref, radicalism });
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `famine_manager.database`; record each famine's state handle (resolved
+/// to a country at load via fact_state).
+fn extract_famines<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<FamineRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut state: Option<i64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("state", Val::Scalar(s, _)) => state = s.parse().ok(),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(state_ref) = state {
+            out.push(FamineRecord { state_ref });
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `power_bloc_manager.database`; one record per bloc. The display name is
+/// nested `name.name.localized_name`.
+fn extract_power_blocs<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<PowerBlocRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut bloc_name: Option<String> = None;
+        let mut leader: Option<i64> = None;
+        let mut cohesion: Option<f64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("leader", Val::Scalar(s, _)) => leader = s.parse().ok(),
+                ("cohesion", Val::Scalar(s, _)) => cohesion = s.parse().ok(),
+                ("name", Val::Object) => {
+                    // name { name { localized_name = X } }
+                    while let Some((k1, v1)) = nav::next_entry(r, res)? {
+                        match (k1.as_str(), v1) {
+                            ("name", Val::Object) => {
+                                while let Some((k2, v2)) = nav::next_entry(r, res)? {
+                                    match (k2.as_str(), v2) {
+                                        ("localized_name", Val::Scalar(s, _)) => bloc_name = Some(s),
+                                        (_, Val::Object) => r.skip_container()?,
+                                        (_, Val::Scalar(..)) => {}
+                                    }
+                                }
+                            }
+                            (_, Val::Object) => r.skip_container()?,
+                            (_, Val::Scalar(..)) => {}
+                        }
+                    }
+                }
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        // Fall back to the entry id if the bloc has no localized name.
+        let bloc_name = bloc_name.unwrap_or_else(|| format!("power_bloc_{id}"));
+        out.push(PowerBlocRecord { bloc_name, leader_ref: leader, cohesion });
+    }
+    Ok(out)
+}
+
+/// Iterate `strait_manager.database`; one record per strait. Toll rates are raw
+/// token ids (the vanilla `*_tolls` name tokens don't resolve in this mod).
+fn extract_straits<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<StraitRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let parse_toll = |s: &str| s.trim_start_matches('#').parse::<i64>().ok();
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut definition: Option<String> = None;
+        let mut first_toll: Option<i64> = None;
+        let mut second_toll: Option<i64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("definition", Val::Scalar(s, _)) => definition = Some(s),
+                ("first_toll_rate", Val::Scalar(s, _)) => first_toll = parse_toll(&s),
+                ("second_toll_rate", Val::Scalar(s, _)) => second_toll = parse_toll(&s),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(definition) = definition {
+            out.push(StraitRecord { definition, first_toll, second_toll });
+        }
+    }
+    Ok(out)
+}
+
+/// Read `market_manager` (positioned inside it): descend `world_market.price_trend`
+/// and return each goods channel's current price. Consumes through world_market.
+fn extract_market_prices<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<(i64, f64)>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    nav::enter(r, res, "world_market")?;
+    let mut out = Vec::new();
+    while let Some((k, v)) = nav::next_entry(r, res)? {
+        match (k.as_str(), v) {
+            ("price_trend", Val::Object) => {
+                out = nav::read_trend_by_channel(r, res)?.into_iter().collect();
+            }
+            (_, Val::Object) => r.skip_container()?,
+            (_, Val::Scalar(..)) => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `religion.database`; per-religion fervor + war casualties (Group 22).
+fn extract_cultures<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<CultureRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut name: Option<String> = None;
+        let mut fervor: Option<f64> = None;
+        let mut casualties: Option<f64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("type", Val::Scalar(s, _)) => name = Some(s),
+                ("current_fervor", Val::Scalar(s, _)) => fervor = s.parse().ok(),
+                ("casualties_from_wars", Val::Scalar(s, _)) => casualties = s.parse().ok(),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(name) = name {
+            out.push(CultureRecord { name, fervor, war_casualties: casualties });
+        }
+    }
+    Ok(out)
+}
+
+/// Count the object entries of a `database` (positioned inside it).
+fn count_entries<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<i64>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut n = 0i64;
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        if let Val::Object = val {
+            n += 1;
+            r.skip_container()?;
+        }
+    }
+    Ok(n)
+}
+
+/// Tally, per country ref, how many `database` entries reference it through any of
+/// `fields` (e.g. initiator/target, owner, source/target_country). The u32 "none"
+/// sentinel (4294967295) is ignored.
+fn count_by_country<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+    fields: &[&str],
+) -> Result<HashMap<i64, i64>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    const NONE_REF: i64 = 4294967295;
+    let mut counts: HashMap<i64, i64> = HashMap::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut refs: Vec<i64> = Vec::new();
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match v {
+                Val::Scalar(s, _) if fields.contains(&k.as_str()) => {
+                    if let Ok(n) = s.parse::<i64>() {
+                        refs.push(n);
+                    }
+                }
+                Val::Object => r.skip_container()?,
+                Val::Scalar(..) => {}
+            }
+        }
+        for n in refs {
+            if n != NONE_REF {
+                *counts.entry(n).or_insert(0) += 1;
+            }
+        }
+    }
+    Ok(counts)
 }
 
 /// Read a Vic3 trend object (positioned inside it) and return the current value:

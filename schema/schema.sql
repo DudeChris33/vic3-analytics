@@ -14,7 +14,21 @@ CREATE TABLE IF NOT EXISTS snapshots (
     game_year     INTEGER NOT NULL,               -- 1836.. for fast range filters
     save_version  TEXT,
     content_hash  TEXT    NOT NULL UNIQUE,        -- blake3, dedupe / resume
-    ingested_at   TEXT    NOT NULL DEFAULT (datetime('now'))
+    ingested_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+    -- Group 13: world-level counters per snapshot. The mod-specific coup/disaster/
+    -- veil counters from the request do not exist in this save and stay NULL.
+    num_countries    INTEGER,                     -- count of countries this snapshot
+    cumulative_wars  INTEGER,                     -- count of war_manager entries
+    num_power_blocs  INTEGER,                     -- count of power blocs
+    avg_prestige     REAL,                        -- country_rankings.average_prestige
+    highest_prestige REAL,                        -- country_rankings.highest_prestige
+    num_coups        INTEGER,
+    failed_coups     INTEGER,
+    successful_coups INTEGER,
+    mega_earthquakes INTEGER,
+    mega_floods      INTEGER,
+    mega_eruptions   INTEGER,
+    veil_integrity   REAL
 );
 CREATE INDEX IF NOT EXISTS ix_snapshots_year ON snapshots(game_year);
 
@@ -51,10 +65,45 @@ CREATE TABLE IF NOT EXISTS fact_country (
     prestige       REAL,
     gold_reserves  REAL,
     avg_sol        REAL,         -- standard of living
-    state_count    INTEGER,
+    state_count    INTEGER,      -- derived: count of owned states (from fact_state)
     govt_type      TEXT,
-    industry_ratio REAL,         -- derived: industrial vs total workforce
-    mil_strength   REAL,         -- derived army+navy index
+    industry_ratio REAL,         -- derived: salaried / (salaried + subsistence) workforce
+    mil_strength   REAL,         -- derived: army_power + navy_power
+    -- Group 1: pop_statistics breakdown (absent keys load as NULL)
+    population_lower     INTEGER,
+    population_middle    INTEGER,
+    population_upper     INTEGER,
+    population_radicals  INTEGER,
+    population_loyalists INTEGER,
+    pop_participants     INTEGER,
+    primary_pop          INTEGER,
+    workforce_salaried   INTEGER,
+    workforce_subsist    INTEGER,
+    workforce_unemployed INTEGER,
+    workforce_gov        INTEGER,
+    workforce_military   INTEGER,
+    workforce_laborer    INTEGER,
+    total_wealth         REAL,
+    -- Group 2: budget
+    weekly_income    REAL,        -- SUM of budget.weekly_income[]
+    weekly_expenses  REAL,        -- SUM of budget.weekly_expenses[]
+    base_wage        REAL,
+    avg_productivity REAL,
+    credit           REAL,
+    principal        REAL,        -- absent in this mod; NULL
+    investment_pool  REAL,        -- absent in this mod; NULL
+    -- Group 3: country_rankings (per-country entry)
+    ranking_score    REAL,
+    ranking_prestige REAL,
+    -- Group 12: technology
+    tech_count       INTEGER,
+    -- Group 15: per-country event counts
+    diplo_play_count   INTEGER,
+    active_war_count   INTEGER,
+    battle_count       INTEGER,
+    party_active_count INTEGER,
+    decree_count       INTEGER,
+    treaty_count       INTEGER,
     PRIMARY KEY (snapshot_id, country_id)
 ) WITHOUT ROWID;
 -- reverse-order covering index for per-country time series (index-only scan)
@@ -70,6 +119,14 @@ CREATE TABLE IF NOT EXISTS fact_building (
     building_type_id INTEGER NOT NULL REFERENCES dim_building_type(building_type_id),
     levels           INTEGER,                     -- summed building levels
     building_count   INTEGER,                     -- number of buildings
+    -- Group 10: per-building economics. This mod exposes goods_cost / income_taxes /
+    -- dividends / profit_after_investments (NOT salary_rate/goods_sales/cash_reserves).
+    staffing     REAL,                            -- AVG across buildings (0–1)
+    throughput   REAL,                            -- AVG
+    goods_cost   REAL,                            -- SUM
+    profit       REAL,                            -- SUM of profit_after_investments
+    income_taxes REAL,                            -- SUM
+    dividends    REAL,                            -- SUM
     PRIMARY KEY (snapshot_id, state_id, building_type_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_fb_type ON fact_building(building_type_id, snapshot_id);
@@ -85,9 +142,37 @@ CREATE TABLE IF NOT EXISTS fact_pop (
     pop_size    REAL,                             -- summed workforce + dependents
     literate    REAL,                             -- summed num_literate
     pop_count   INTEGER,
+    -- Group 9: per-pop fields, aggregated. (loyalists_and_radicals & job_satisfaction
+    -- are absent/non-scalar in this mod and stay NULL.)
+    wealth                 REAL,                  -- pop_size-weighted avg
+    loyalists_and_radicals REAL,                  -- absent in this mod; NULL
+    political_strength     REAL,                  -- SUM
+    job_satisfaction       REAL,                  -- object in this mod; NULL
+    food_security          REAL,                  -- pop_size-weighted avg
+    acceptance_value       REAL,                  -- pop_size-weighted avg (from acceptance_data)
     PRIMARY KEY (snapshot_id, state_id, pop_type, culture_id, religion)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_fp_state ON fact_pop(state_id, snapshot_id);
+
+-- Owned-state instances per snapshot. Source is `timed_modifiers.database[*]`
+-- (a mod token-name collision; it is the owned-state DB), keyed by the same state
+-- id that `fact_pop.state_id`/`fact_building.state_id` use. `country_id` makes this
+-- table the per-snapshot state→country map: JOIN fact_pop/fact_building on
+-- (snapshot_id, state_id) to roll those per-state facts up to a country.
+CREATE TABLE IF NOT EXISTS fact_state (
+    snapshot_id          INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    state_id             INTEGER NOT NULL,
+    country_id           INTEGER,          -- FK dim_country; NULL for unowned states
+    incorporated         INTEGER,          -- 0/1
+    infrastructure       REAL,
+    infrastructure_usage REAL,
+    trade_capacity       REAL,
+    trade_capacity_usage REAL,
+    wage                 REAL,             -- pop_statistics.wage
+    arable_land          REAL,
+    PRIMARY KEY (snapshot_id, state_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_fs_country ON fact_state(country_id, snapshot_id);
 
 CREATE TABLE IF NOT EXISTS fact_politics (
     snapshot_id  INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
@@ -116,6 +201,49 @@ CREATE TABLE IF NOT EXISTS fact_military (
     navy_units  INTEGER,
     army_power  REAL,
     navy_power  REAL,
+    -- Group 5: combat-unit detail
+    total_manpower REAL,         -- SUM of current_manpower
+    avg_veterancy  REAL,         -- AVG of current_veterancy_level (0–4)
+    -- Group 6: formation detail
+    formation_count  INTEGER,    -- count of formations
+    avg_organization REAL,       -- AVG of organization (0–100)
+    PRIMARY KEY (snapshot_id, country_id)
+) WITHOUT ROWID;
+
+-- Group 11: building ownership as an owner→location levels matrix per snapshot.
+-- `building_country_id` (where the buildings sit) is resolved building→state→country
+-- via fact_state; rows where owner≠location are foreign holdings.
+CREATE TABLE IF NOT EXISTS fact_building_ownership (
+    snapshot_id         INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    owner_country_id    INTEGER NOT NULL,         -- identity.country (the owner)
+    building_country_id INTEGER NOT NULL,         -- country where buildings sit; -1 if unmapped
+    levels_owned        REAL,
+    PRIMARY KEY (snapshot_id, owner_country_id, building_country_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_fbo_owner ON fact_building_ownership(owner_country_id, snapshot_id);
+
+-- Group 7: interest groups per country per snapshot (filterable by ig_type).
+CREATE TABLE IF NOT EXISTS fact_ig (
+    snapshot_id        INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id         INTEGER NOT NULL REFERENCES dim_country(country_id),
+    ig_type            TEXT    NOT NULL,          -- e.g. 'ig_clans' (definition)
+    clout              REAL,
+    political_strength REAL,                      -- radicals + loyalists political strength
+    radicals_pol_str   REAL,
+    loyalists_pol_str  REAL,
+    approval           REAL,                      -- -10..10 in this mod
+    in_government      INTEGER,                   -- 0/1
+    PRIMARY KEY (snapshot_id, country_id, ig_type)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_fig_type ON fact_ig(ig_type, snapshot_id);
+
+-- Group 8: companies aggregated per country per snapshot.
+CREATE TABLE IF NOT EXISTS fact_company (
+    snapshot_id   INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id    INTEGER NOT NULL REFERENCES dim_country(country_id),
+    company_count INTEGER,
+    total_profit  REAL,                           -- SUM of profit_trend current
+    total_revenue REAL,                           -- SUM of revenue_trend current
     PRIMARY KEY (snapshot_id, country_id)
 ) WITHOUT ROWID;
 
@@ -126,6 +254,85 @@ CREATE TABLE IF NOT EXISTS fact_migration (
     culture       TEXT NOT NULL DEFAULT '',
     amount        INTEGER,
     PRIMARY KEY (snapshot_id, from_state_id, to_state_id, culture)
+) WITHOUT ROWID;
+
+-- Group 14: pacts aggregated per (initiating country, action type).
+CREATE TABLE IF NOT EXISTS fact_pact (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id  INTEGER NOT NULL,                 -- targets.first
+    pact_action TEXT    NOT NULL,                 -- e.g. 'increase_relations', 'rivalry'
+    target_id   INTEGER,                          -- targets.second (last seen for the pair)
+    pact_count  INTEGER,
+    PRIMARY KEY (snapshot_id, country_id, pact_action)
+) WITHOUT ROWID;
+
+-- Group 16: civil wars aggregated per origin country.
+CREATE TABLE IF NOT EXISTS fact_civil_war (
+    snapshot_id     INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id      INTEGER NOT NULL,
+    civil_war_count INTEGER,
+    avg_progress    REAL,
+    PRIMARY KEY (snapshot_id, country_id)
+) WITHOUT ROWID;
+
+-- Group 17: political movements aggregated per country.
+CREATE TABLE IF NOT EXISTS fact_political_movement (
+    snapshot_id    INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id     INTEGER NOT NULL,
+    movement_count INTEGER,
+    max_radicalism REAL,
+    PRIMARY KEY (snapshot_id, country_id)
+) WITHOUT ROWID;
+
+-- Group 18: famines aggregated per country (state→country via fact_state). Deaths/
+-- birth-deficit are unresolved tokens in this mod and stay NULL.
+CREATE TABLE IF NOT EXISTS fact_famine (
+    snapshot_id         INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id          INTEGER NOT NULL,
+    famine_count        INTEGER,
+    total_deaths        REAL,
+    total_birth_deficit REAL,
+    PRIMARY KEY (snapshot_id, country_id)
+) WITHOUT ROWID;
+
+-- Group 19: power blocs. `mandate_progress`/`member_count` are absent in this mod.
+CREATE TABLE IF NOT EXISTS fact_power_bloc (
+    snapshot_id       INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    bloc_name         TEXT    NOT NULL,
+    leader_country_id INTEGER,
+    member_count      INTEGER,
+    cohesion          REAL,
+    mandate_progress  REAL,
+    PRIMARY KEY (snapshot_id, bloc_name)
+) WITHOUT ROWID;
+
+-- Group 20: straits. Owner is absent in this mod; toll rates are raw token ids
+-- (not the vanilla no/low/medium/high ordinal — those tokens don't resolve here).
+CREATE TABLE IF NOT EXISTS fact_strait (
+    snapshot_id       INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    strait_definition TEXT    NOT NULL,
+    owner_country_id  INTEGER,
+    first_toll_rate   INTEGER,
+    second_toll_rate  INTEGER,
+    PRIMARY KEY (snapshot_id, strait_definition)
+) WITHOUT ROWID;
+
+-- Group 21: world market goods prices (world-level, no country dimension).
+CREATE TABLE IF NOT EXISTS fact_market_price (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    goods_id    INTEGER NOT NULL,                 -- price_trend channel id
+    price       REAL,
+    PRIMARY KEY (snapshot_id, goods_id)
+) WITHOUT ROWID;
+
+-- Group 22: per-religion fervor/war-casualties (this mod's analog of the request's
+-- "cultures"; current_fervor & casualties_from_wars live in religion.database).
+CREATE TABLE IF NOT EXISTS fact_culture (
+    snapshot_id    INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    culture_name   TEXT    NOT NULL,              -- religion token
+    current_fervor REAL,
+    war_casualties REAL,
+    PRIMARY KEY (snapshot_id, culture_name)
 ) WITHOUT ROWID;
 
 -- ─────────────── RUN BOOKKEEPING ───────────────

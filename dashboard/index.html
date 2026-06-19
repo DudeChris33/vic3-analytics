@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Victoria 3 Save Analytics</title>
+<title>Victoria 3 Graph Builder</title>
 <style>
   :root {
     --bg: #0f1419; --panel: #1a212b; --panel2: #222c38; --line: #2c3a4a;
@@ -21,86 +21,90 @@
   .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; }
   .stat b { display: block; font-size: 18px; }
   .stat small { color: var(--muted); }
-  main { padding: 24px 28px; display: grid; gap: 22px; grid-template-columns: 1fr 1fr; }
+
+  main { padding: 24px 28px; display: grid; gap: 22px; grid-template-columns: 220px 1fr; align-items: start; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
-  .panel.wide { grid-column: 1 / -1; }
   .panel h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
-  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+
+  .controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin-bottom: 16px; }
+  .ctl { display: flex; flex-direction: column; gap: 4px; }
+  .ctl label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   select { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
-           border-radius: 6px; padding: 5px 8px; font-size: 13px; }
-  .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tags label { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px;
-                padding: 2px 8px; font-size: 12px; cursor: pointer; user-select: none; }
-  .tags input { margin-right: 5px; vertical-align: middle; }
+           border-radius: 6px; padding: 6px 9px; font-size: 13px; min-width: 130px; }
+  button { background: var(--accent); color: #06121c; border: none; border-radius: 6px;
+           padding: 7px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  button:hover { filter: brightness(1.08); }
+
+  .picker { max-height: 520px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+  .picker label { display: flex; align-items: center; gap: 7px; font-size: 13px; padding: 2px 4px;
+                  border-radius: 5px; cursor: pointer; user-select: none; }
+  .picker label:hover { background: var(--panel2); }
+  .picker input { margin: 0; }
+  .picker .grouphdr { font-size: 11px; color: var(--muted); text-transform: uppercase;
+                      letter-spacing: .04em; margin: 8px 2px 2px; }
+
   svg { width: 100%; height: auto; display: block; }
-  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; font-size: 12px; color: var(--muted); }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
   .legend i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+  .msg { color: var(--muted); padding: 40px 10px; text-align: center; }
+  .msg.error { color: #ff8c6b; }
   text { fill: var(--muted); font-size: 11px; }
   .gridline { stroke: var(--line); stroke-width: 1; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } .picker { max-height: 220px; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Victoria 3 Save Analytics <span id="range"></span></h1>
+  <h1>Victoria 3 Graph Builder <span id="range"></span></h1>
   <div class="stats" id="stats"></div>
 </header>
 <main>
-  <section class="panel wide">
-    <h2>Metric over time</h2>
+  <section class="panel">
+    <h2>Countries</h2>
+    <div class="picker" id="picker"></div>
+  </section>
+
+  <section class="panel">
     <div class="controls">
-      <select id="tlMetric">
-        <option value="gdp">GDP</option>
-        <option value="population">Population</option>
-        <option value="prestige">Prestige</option>
-        <option value="literacy">Literacy</option>
-        <option value="avg_sol">Standard of living</option>
-        <option value="army_units">Army units</option>
-        <option value="navy_units">Navy units</option>
-      </select>
-      <div class="tags" id="tlTags"></div>
+      <div class="ctl">
+        <label>Chart type</label>
+        <select id="chartType">
+          <option value="line">Line</option>
+          <option value="stacked_area">Stacked area</option>
+          <option value="stream">Stream</option>
+        </select>
+      </div>
+      <div class="ctl">
+        <label>Y-axis</label>
+        <select id="metric"></select>
+      </div>
+      <div class="ctl" id="subCtl" style="display:none">
+        <label id="subLabel">Filter</label>
+        <select id="subFilter"></select>
+      </div>
+      <div class="ctl">
+        <label>Frequency</label>
+        <select id="freq">
+          <option value="monthly">Monthly</option>
+          <option value="yearly" selected>Yearly</option>
+          <option value="5yearly">5-Yearly</option>
+        </select>
+      </div>
+      <div class="ctl">
+        <label>&nbsp;</label>
+        <button id="render">Render</button>
+      </div>
     </div>
-    <div id="tlChart"></div>
-    <div class="legend" id="tlLegend"></div>
-  </section>
-
-  <section class="panel">
-    <h2>Rankings (latest)</h2>
-    <div class="controls">
-      <select id="rkMetric">
-        <option value="gdp">GDP</option>
-        <option value="population">Population</option>
-        <option value="prestige">Prestige</option>
-        <option value="gold_reserves">Gold reserves</option>
-      </select>
-    </div>
-    <div id="rkChart"></div>
-  </section>
-
-  <section class="panel">
-    <h2>Military strength (latest)</h2>
-    <div id="milChart"></div>
-    <div class="legend">
-      <span><i style="background:#4cc2ff"></i>Army units</span>
-      <span><i style="background:#ff8c6b"></i>Navy units</span>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>Industrialization — building levels (latest)</h2>
-    <div id="indChart"></div>
-  </section>
-
-  <section class="panel">
-    <h2>Demographics — pop by religion (latest)</h2>
-    <div id="demChart"></div>
+    <div id="chart"><div class="msg">Pick a metric and countries, then Render.</div></div>
+    <div class="legend" id="legend"></div>
   </section>
 </main>
 
 <script>
 const COLORS = ["#4cc2ff","#ff8c6b","#9ae66e","#ffd866","#c39bff","#6bd3c2",
                "#ff6b9d","#7aa2ff","#e0a87a","#9be0d8","#d68bff","#a0e86e"];
+const color = i => COLORS[i % COLORS.length];
 const $ = id => document.getElementById(id);
 const fmt = n => {
   if (n == null) return "–";
@@ -119,76 +123,188 @@ function el(name, attrs, parent) {
 }
 async function api(path) { return (await fetch(path)).json(); }
 
-// ---- multi-series line chart ----
-function lineChart(host, series) {
+// Y-axis metric groups. `sub` declares which /api/filters dimension feeds the
+// conditional sub-dropdown (and the query param name sent to /api/chart).
+const METRIC_GROUPS = [
+  { label: "Country", metrics: [
+    ["gdp","GDP"],["population","Population"],["literacy","Literacy"],
+    ["prestige","Prestige"],["gold_reserves","Gold reserves"],["avg_sol","Standard of living"],
+    ["state_count","State count"],["industry_ratio","Industry ratio"],["mil_strength","Military strength index"],
+  ]},
+  { label: "Budget & Economy", metrics: [
+    ["weekly_income","Weekly income"],["weekly_expenses","Weekly expenses"],["base_wage","Base wage"],
+    ["avg_productivity","Avg productivity"],["credit","Credit"],["total_wealth","Total pop wealth"],
+    ["tech_count","Technologies researched"],["ranking_score","Ranking score"],["ranking_prestige","Ranking prestige"],
+  ]},
+  { label: "Demographics", metrics: [
+    ["population_lower","Lower strata"],["population_middle","Middle strata"],["population_upper","Upper strata"],
+    ["pop_participants","Political participants"],["primary_pop","Primary culture pop"],
+    ["workforce_salaried","Salaried workforce"],["workforce_laborer","Laborer workforce"],
+  ]},
+  { label: "Military", metrics: [
+    ["army_units","Army units"],["navy_units","Navy units"],["army_power","Army power"],["navy_power","Navy power"],
+    ["total_manpower","Total manpower"],["avg_veterancy","Avg veterancy"],
+    ["formation_count","Formations"],["avg_organization","Avg organization"],
+  ]},
+  { label: "States", metrics: [
+    ["state_infrastructure","Infrastructure"],["state_trade_capacity","Trade capacity"],
+    ["state_wage","Avg state wage"],["state_arable_land","Arable land"],
+  ]},
+  { label: "Companies", metrics: [
+    ["company_count","Company count"],["company_profit","Company profit"],["company_revenue","Company revenue"],
+  ]},
+  { label: "Diplomacy & Politics", metrics: [
+    ["diplo_play_count","Active diplomatic plays"],["party_active_count","Active parties"],
+    ["decree_count","Active decrees"],["treaty_count","Treaty articles"],
+  ]},
+  { label: "Population", sub: { dim:"pop_types", param:"pop_type", label:"Pop type" }, metrics: [
+    ["pop_size","Pop size"],["pop_literate","Literate count"],["pop_count","Pop count"],["pop_literacy_rate","Literacy rate"],
+    ["pop_wealth","Avg wealth"],["pop_food_security","Avg food security"],
+  ]},
+  { label: "Interest Groups", sub: { dim:"ig_types", param:"ig_type", label:"IG type" }, metrics: [
+    ["ig_clout","IG clout"],["ig_political_strength","IG political strength"],["ig_approval","IG approval"],["ig_in_government","IGs in government"],
+  ]},
+  { label: "Buildings", sub: { dim:"building_types", param:"building_type", label:"Building type" }, metrics: [
+    ["building_levels","Building levels"],["building_count","Building count"],
+    ["building_profit","Building profit"],["building_staffing","Avg staffing"],
+  ]},
+  { label: "Markets", sub: { dim:"goods_codes", param:"goods_type", label:"Goods id" }, metrics: [
+    ["market_goods_price","World goods price"],
+  ]},
+  { label: "Straits", sub: { dim:"strait_names", param:"strait_name", label:"Strait" }, metrics: [
+    ["strait_first_toll","Toll rate (side 1)"],["strait_second_toll","Toll rate (side 2)"],
+  ]},
+  { label: "Cultures (Religion)", sub: { dim:"culture_names", param:"culture_name", label:"Culture" }, metrics: [
+    ["culture_fervor","Fervor"],["culture_casualties","War casualties"],
+  ]},
+  { label: "Global (world)", metrics: [
+    ["global_num_countries","Country count"],["global_wars","Cumulative wars"],["global_power_blocs","Power blocs"],
+    ["global_avg_prestige","Avg prestige"],["global_highest_prestige","Highest prestige"],
+  ]},
+];
+// metric value -> its group's `sub` descriptor (or undefined)
+const METRIC_SUB = {};
+METRIC_GROUPS.forEach(g => g.metrics.forEach(([v]) => { if (g.sub) METRIC_SUB[v] = g.sub; }));
+
+let filters = {}, selected = new Set();
+
+// ── chart framing: axes, gridlines, x/y scales ──
+function frame(host, dates, vmin, vmax) {
   host.innerHTML = "";
-  const W = 980, H = 320, P = { l: 64, r: 16, t: 14, b: 30 };
+  const W = 980, H = 360, P = { l: 70, r: 16, t: 14, b: 34 };
   const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
-  let maxLen = 0, vmax = -Infinity, vmin = Infinity;
-  series.forEach(s => {
-    maxLen = Math.max(maxLen, s.points.length);
-    s.points.forEach(p => { if (p[1] != null) { vmax = Math.max(vmax, p[1]); vmin = Math.min(vmin, p[1]); } });
-  });
-  if (!isFinite(vmax)) { el("text", { x: W/2, y: H/2, "text-anchor": "middle" }, svg).textContent = "no data"; return; }
-  if (vmin > 0) vmin = 0;
-  const x = i => P.l + (W - P.l - P.r) * (maxLen <= 1 ? 0 : i / (maxLen - 1));
+  if (!isFinite(vmax) || !isFinite(vmin)) {
+    host.innerHTML = '<div class="msg">no data</div>';
+    return null;
+  }
+  if (vmin === vmax) { vmax += 1; vmin -= 1; }
+  const n = dates.length;
+  const x = i => P.l + (W - P.l - P.r) * (n <= 1 ? 0 : i / (n - 1));
   const y = v => H - P.b - (H - P.t - P.b) * (v - vmin) / (vmax - vmin || 1);
-  // y gridlines + labels
   for (let g = 0; g <= 4; g++) {
     const v = vmin + (vmax - vmin) * g / 4, yy = y(v);
     el("line", { class: "gridline", x1: P.l, y1: yy, x2: W - P.r, y2: yy }, svg);
     el("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, svg).textContent = fmt(v);
   }
-  // x labels (dates) at a few positions
-  const labels = series[0] ? series[0].points : [];
-  [0, Math.floor(maxLen/2), maxLen-1].forEach(i => {
-    if (labels[i]) el("text", { x: x(i), y: H - 10, "text-anchor": "middle" }, svg).textContent = labels[i][0];
+  [0, Math.floor((n - 1) / 2), n - 1].forEach(i => {
+    if (dates[i] != null) el("text", { x: x(i), y: H - 12, "text-anchor": "middle" }, svg).textContent = dates[i];
   });
+  return { svg, x, y };
+}
+
+// ── line chart: one polyline per series, nulls break the line ──
+function lineChart(host, dates, series) {
+  let vmax = -Infinity, vmin = Infinity;
+  series.forEach(s => s.values.forEach(v => { if (v != null) { vmax = Math.max(vmax, v); vmin = Math.min(vmin, v); } }));
+  if (vmin > 0) vmin = 0;
+  const f = frame(host, dates, vmin, vmax); if (!f) return;
   series.forEach((s, si) => {
     let d = "", started = false;
-    s.points.forEach((p, i) => {
-      if (p[1] == null) return;
-      d += (started ? " L" : "M") + x(i) + "," + y(p[1]); started = true;
+    s.values.forEach((v, i) => {
+      if (v == null) return;
+      d += (started ? " L" : "M") + f.x(i) + "," + f.y(v); started = true;
     });
-    el("path", { d, fill: "none", stroke: COLORS[si % COLORS.length], "stroke-width": 2 }, svg);
+    el("path", { d, fill: "none", stroke: color(si), "stroke-width": 2 }, f.svg);
   });
 }
 
-// ---- horizontal bar chart ----
-function barChart(host, rows, color) {
-  host.innerHTML = "";
-  const W = 470, rowH = 22, P = { l: 150, r: 50, t: 6, b: 6 };
-  const H = P.t + P.b + rows.length * rowH;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
-  const max = Math.max(...rows.map(r => r[1]), 1);
-  rows.forEach((r, i) => {
-    const yy = P.t + i * rowH;
-    const w = (W - P.l - P.r) * r[1] / max;
-    el("text", { x: P.l - 8, y: yy + 15, "text-anchor": "end" }, svg).textContent = r[0];
-    el("rect", { x: P.l, y: yy + 4, width: Math.max(w, 1), height: rowH - 8, rx: 3,
-                 fill: color || "#4cc2ff" }, svg);
-    el("text", { x: P.l + w + 6, y: yy + 15 }, svg).textContent = fmt(r[1]);
+// Stack helper: returns filled (null->0) value matrix + per-bucket totals.
+function stackData(dates, series) {
+  const vals = series.map(s => s.values.map(v => v == null ? 0 : v));
+  const total = dates.map((_, t) => vals.reduce((a, row) => a + row[t], 0));
+  return { vals, total };
+}
+function band(svg, x, y, dates, base, top, c) {
+  let d = "";
+  for (let t = 0; t < dates.length; t++) d += (t === 0 ? "M" : "L") + x(t) + "," + y(top[t]);
+  for (let t = dates.length - 1; t >= 0; t--) d += " L" + x(t) + "," + y(base[t]);
+  d += " Z";
+  el("path", { d, fill: c, "fill-opacity": 0.85, stroke: "none" }, svg);
+}
+
+// ── stacked area: bands stack bottom-up from zero ──
+function stackedAreaChart(host, dates, series) {
+  const { vals, total } = stackData(dates, series);
+  const vmax = Math.max(0, ...total);
+  const f = frame(host, dates, 0, vmax); if (!f) return;
+  const base = dates.map(() => 0);
+  series.forEach((s, si) => {
+    const top = base.map((b, t) => b + vals[si][t]);
+    band(f.svg, f.x, f.y, dates, base, top, color(si));
+    for (let t = 0; t < dates.length; t++) base[t] = top[t];
   });
 }
 
-// ---- grouped army/navy bars ----
-function militaryChart(host, rows) {
-  host.innerHTML = "";
-  const W = 470, rowH = 26, P = { l: 70, r: 46, t: 6, b: 6 };
-  const H = P.t + P.b + rows.length * rowH;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
-  const max = Math.max(...rows.map(r => Math.max(r[1], r[2])), 1);
-  rows.forEach((r, i) => {
-    const yy = P.t + i * rowH;
-    el("text", { x: P.l - 8, y: yy + 16, "text-anchor": "end" }, svg).textContent = r[0];
-    const aw = (W - P.l - P.r) * r[1] / max, nw = (W - P.l - P.r) * r[2] / max;
-    el("rect", { x: P.l, y: yy + 3, width: Math.max(aw,0.5), height: 8, rx: 2, fill: "#4cc2ff" }, svg);
-    el("rect", { x: P.l, y: yy + 14, width: Math.max(nw,0.5), height: 8, rx: 2, fill: "#ff8c6b" }, svg);
-    el("text", { x: P.l + Math.max(aw,nw) + 6, y: yy + 16 }, svg).textContent = `${r[1]}/${r[2]}`;
+// ── stream: Wiggle baseline centers the stack on the horizontal axis ──
+function streamChart(host, dates, series) {
+  const { vals, total } = stackData(dates, series);
+  const vmax = Math.max(0, ...total);
+  const f = frame(host, dates, -vmax / 2, vmax / 2); if (!f) return;
+  const base = total.map(t => -0.5 * t);          // baseline[t] = -0.5 * sum
+  series.forEach((s, si) => {
+    const top = base.map((b, t) => b + vals[si][t]);
+    band(f.svg, f.x, f.y, dates, base, top, color(si));
+    for (let t = 0; t < dates.length; t++) base[t] = top[t];
   });
 }
 
-let allTags = [], selected = new Set();
+const RENDERERS = { line: lineChart, stacked_area: stackedAreaChart, stream: streamChart };
+
+function showMsg(text, isError) {
+  $("chart").innerHTML = `<div class="msg${isError ? " error" : ""}">${text}</div>`;
+  $("legend").innerHTML = "";
+}
+
+async function render() {
+  const metric = $("metric").value;
+  const tags = [...selected];
+  if (!tags.length) { showMsg("Select at least one country."); return; }
+
+  let url = `/api/chart?metric=${encodeURIComponent(metric)}&tags=${tags.map(encodeURIComponent).join(",")}&freq=${$("freq").value}`;
+  const sub = METRIC_SUB[metric];
+  if (sub && $("subFilter").value) url += `&${sub.param}=${encodeURIComponent($("subFilter").value)}`;
+
+  showMsg("Loading…");
+  const data = await api(url);
+  if (data.error) { showMsg(data.error, true); return; }
+  if (!data.series || !data.series.length) { showMsg("No data for this selection."); return; }
+
+  RENDERERS[$("chartType").value]($("chart"), data.dates, data.series);
+  $("legend").innerHTML = data.series.map((s, i) =>
+    `<span><i style="background:${color(i)}"></i>${s.tag}</span>`).join("");
+}
+
+// Show/populate the sub-filter dropdown when the chosen metric needs one.
+function syncSubFilter() {
+  const sub = METRIC_SUB[$("metric").value];
+  if (!sub) { $("subCtl").style.display = "none"; return; }
+  $("subCtl").style.display = "";
+  $("subLabel").textContent = sub.label;
+  const opts = filters[sub.dim] || [];
+  $("subFilter").innerHTML = opts.length
+    ? opts.map(o => `<option value="${o}">${o}</option>`).join("")
+    : `<option value="">(none extracted)</option>`;
+}
 
 async function init() {
   const s = await api("/api/summary");
@@ -200,39 +316,32 @@ async function init() {
   ];
   $("stats").innerHTML = cards.map(c => `<div class="stat"><b>${c[1].toLocaleString()}</b><small>${c[0]}</small></div>`).join("");
 
-  allTags = (await api("/api/tags")).tags;
-  selected = new Set(allTags.slice(0, 6));
-  $("tlTags").innerHTML = allTags.map(t =>
-    `<label><input type="checkbox" value="${t}" ${selected.has(t)?"checked":""}>${t}</label>`).join("");
-  $("tlTags").addEventListener("change", e => {
+  // Y-axis dropdown (grouped via <optgroup>).
+  $("metric").innerHTML = METRIC_GROUPS.map(g =>
+    `<optgroup label="${g.label}">` +
+    g.metrics.map(([v, lbl]) => `<option value="${v}">${lbl}</option>`).join("") +
+    `</optgroup>`).join("");
+
+  filters = await api("/api/filters");
+
+  // Country picker: top-12 (by latest GDP) first, then the rest alphabetical.
+  const all = (await api("/api/tags")).tags;          // [{ tag, top12 }] in GDP order
+  const top = all.filter(t => t.top12).map(t => t.tag);
+  const rest = all.filter(t => !t.top12).map(t => t.tag).sort();
+  selected = new Set(top);
+  const checkbox = t => `<label><input type="checkbox" value="${t}" ${selected.has(t) ? "checked" : ""}>${t}</label>`;
+  $("picker").innerHTML =
+    `<div class="grouphdr">Top 12 by GDP</div>` + top.map(checkbox).join("") +
+    (rest.length ? `<div class="grouphdr">Other countries</div>` + rest.map(checkbox).join("") : "");
+  $("picker").addEventListener("change", e => {
     if (e.target.checked) selected.add(e.target.value); else selected.delete(e.target.value);
-    drawTimeline();
   });
-  $("tlMetric").addEventListener("change", drawTimeline);
-  $("rkMetric").addEventListener("change", drawRankings);
 
-  drawTimeline(); drawRankings(); drawMilitary(); drawIndustrialization(); drawDemographics();
+  $("metric").addEventListener("change", syncSubFilter);
+  $("render").addEventListener("click", render);
+  syncSubFilter();
+  render();
 }
-
-async function drawTimeline() {
-  const metric = $("tlMetric").value;
-  const tags = [...selected];
-  if (!tags.length) { $("tlChart").innerHTML = ""; $("tlLegend").innerHTML = ""; return; }
-  const data = await api(`/api/timeline?metric=${metric}&tags=${tags.join(",")}`);
-  lineChart($("tlChart"), data.series);
-  $("tlLegend").innerHTML = data.series.map((s, i) =>
-    `<span><i style="background:${COLORS[i%COLORS.length]}"></i>${s.tag}</span>`).join("");
-}
-async function drawRankings() {
-  const data = await api(`/api/rankings?metric=${$("rkMetric").value}`);
-  barChart($("rkChart"), data.rows, "#9ae66e");
-}
-async function drawMilitary() { militaryChart($("milChart"), (await api("/api/military")).rows); }
-async function drawIndustrialization() {
-  const rows = (await api("/api/industrialization")).rows.map(r => [r[0].replace(/^building_/, ""), r[1]]);
-  barChart($("indChart"), rows, "#ffd866");
-}
-async function drawDemographics() { barChart($("demChart"), (await api("/api/demographics")).rows, "#c39bff"); }
 
 init();
 </script>

@@ -97,27 +97,36 @@ impl Db {
 
         tx.execute(
             "INSERT OR REPLACE INTO snapshots
-                (source_file, game_date, game_year, save_version, content_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![source_file, data.game_date, data.game_year, save_version, content_hash],
+                (source_file, game_date, game_year, save_version, content_hash,
+                 num_countries, cumulative_wars, num_power_blocs, avg_prestige, highest_prestige)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                source_file,
+                data.game_date,
+                data.game_year,
+                save_version,
+                content_hash,
+                data.countries.len() as i64,
+                data.globals.war_count,
+                data.power_blocs.len() as i64,
+                data.globals.avg_prestige,
+                data.globals.highest_prestige,
+            ],
         )?;
         let snapshot_id = tx.last_insert_rowid();
 
         let mut written = 0usize;
         // Resolve a country reference (full handle or low-24-bit index) to its id,
-        // so laws can be attributed to countries within this snapshot.
+        // so laws/military/rankings can be attributed to countries this snapshot.
         let mut ref_to_id: HashMap<i64, i64> = HashMap::new();
+        // First pass: resolve every country to its id and fill ref_to_id, so that
+        // ref-keyed facts (rankings, military) can be mapped before we insert.
+        let mut resolved: Vec<(i64, &crate::extract::CountryRecord)> =
+            Vec::with_capacity(data.countries.len());
         {
             let mut find_country = tx.prepare_cached("SELECT country_id FROM dim_country WHERE tag = ?1")?;
             let mut new_country =
                 tx.prepare_cached("INSERT INTO dim_country (tag) VALUES (?1) RETURNING country_id")?;
-            let mut ins = tx.prepare_cached(
-                "INSERT OR REPLACE INTO fact_country
-                    (snapshot_id, country_id, gdp, population, literacy, prestige,
-                     gold_reserves, avg_sol, govt_type)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            )?;
-
             for c in &data.countries {
                 let country_id = match self.country_ids.get(&c.tag) {
                     Some(id) => *id,
@@ -131,6 +140,92 @@ impl Db {
                 };
                 ref_to_id.insert(c.handle, country_id);
                 ref_to_id.insert(c.handle & 0x00FF_FFFF, country_id);
+                resolved.push((country_id, c));
+            }
+        }
+
+        // Ref-keyed side maps, resolved via ref_to_id (handle or low-24-bit index).
+        let mut ranking_by_country: HashMap<i64, (Option<f64>, Option<f64>)> = HashMap::new();
+        for rk in &data.rankings {
+            if let Some(&cid) = ref_to_id.get(&rk.country_ref) {
+                ranking_by_country.insert(cid, (rk.score, rk.prestige));
+            }
+        }
+        // mil_strength = army_power + navy_power for the country.
+        let mut milstr_by_country: HashMap<i64, f64> = HashMap::new();
+        for m in &data.military {
+            if let Some(&cid) = ref_to_id.get(&m.country_ref) {
+                *milstr_by_country.entry(cid).or_insert(0.0) += m.army_power + m.navy_power;
+            }
+        }
+        // state_count = number of owned states per country (derived from fact_state).
+        let mut state_count_by_country: HashMap<i64, i64> = HashMap::new();
+        for s in &data.state_facts {
+            if let Some(cref) = s.country_ref {
+                if let Some(&cid) = ref_to_id.get(&cref) {
+                    *state_count_by_country.entry(cid).or_insert(0) += 1;
+                }
+            }
+        }
+        // tech_count per country (Group 12), resolved via ref_to_id.
+        let mut techcount_by_country: HashMap<i64, i64> = HashMap::new();
+        for (cref, n) in &data.tech_counts {
+            if let Some(&cid) = ref_to_id.get(cref) {
+                techcount_by_country.insert(cid, *n);
+            }
+        }
+        // state id -> owning country_id (this snapshot); used by building-ownership
+        // location (Group 11) and famine country resolution (Group 18).
+        let mut state_to_country: HashMap<i64, i64> = HashMap::new();
+        for s in &data.state_facts {
+            if let Some(cref) = s.country_ref {
+                if let Some(&cid) = ref_to_id.get(&cref) {
+                    state_to_country.insert(s.state_id, cid);
+                }
+            }
+        }
+        // Group 15 event counts: re-key the country-ref maps to country_id.
+        let by_country = |src: &HashMap<i64, i64>| -> HashMap<i64, i64> {
+            let mut m = HashMap::new();
+            for (cref, n) in src {
+                if let Some(&cid) = ref_to_id.get(cref) {
+                    *m.entry(cid).or_insert(0) += *n;
+                }
+            }
+            m
+        };
+        let diplo_by_country = by_country(&data.diplo_counts);
+        let decree_by_country = by_country(&data.decree_counts);
+        let treaty_by_country = by_country(&data.treaty_counts);
+        let party_by_country = by_country(&data.party_counts);
+
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_country
+                    (snapshot_id, country_id, gdp, population, literacy, prestige,
+                     gold_reserves, avg_sol, state_count, govt_type, industry_ratio, mil_strength,
+                     population_lower, population_middle, population_upper, population_radicals,
+                     population_loyalists, pop_participants, primary_pop, workforce_salaried,
+                     workforce_subsist, workforce_unemployed, workforce_gov, workforce_military,
+                     workforce_laborer, total_wealth, weekly_income, weekly_expenses, base_wage,
+                     avg_productivity, credit, principal, investment_pool, ranking_score,
+                     ranking_prestige, tech_count, diplo_play_count, active_war_count,
+                     battle_count, party_active_count, decree_count, treaty_count)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
+                     ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42)",
+            )?;
+            let as_int = |v: Option<f64>| v.map(|x| x.round() as i64);
+            for (country_id, c) in &resolved {
+                let country_id = *country_id;
+                // industry_ratio = salaried / (salaried + subsistence) workforce.
+                let industry_ratio = match (c.workforce_salaried, c.workforce_subsist) {
+                    (Some(sal), Some(sub)) if sal + sub > 0.0 => Some(sal / (sal + sub)),
+                    _ => None,
+                };
+                let mil_strength = milstr_by_country.get(&country_id).copied();
+                let (ranking_score, ranking_prestige) =
+                    ranking_by_country.get(&country_id).copied().unwrap_or((None, None));
                 ins.execute(params![
                     snapshot_id,
                     country_id,
@@ -140,7 +235,42 @@ impl Db {
                     c.prestige,
                     c.gold_reserves,
                     c.avg_sol,
+                    state_count_by_country.get(&country_id).copied(),
                     c.government,
+                    industry_ratio,
+                    mil_strength,
+                    as_int(c.population_lower),
+                    as_int(c.population_middle),
+                    as_int(c.population_upper),
+                    as_int(c.population_radicals),
+                    as_int(c.population_loyalists),
+                    as_int(c.pop_participants),
+                    as_int(c.primary_pop),
+                    as_int(c.workforce_salaried),
+                    as_int(c.workforce_subsist),
+                    as_int(c.workforce_unemployed),
+                    as_int(c.workforce_gov),
+                    as_int(c.workforce_military),
+                    as_int(c.workforce_laborer),
+                    c.total_wealth,
+                    c.weekly_income,
+                    c.weekly_expenses,
+                    c.base_wage,
+                    c.avg_productivity,
+                    c.credit,
+                    c.principal,
+                    c.investment_pool,
+                    ranking_score,
+                    ranking_prestige,
+                    techcount_by_country.get(&country_id).copied(),
+                    // Group 15 event counts. active_war_count/battle_count need
+                    // war/battle participant graphs we don't extract — left NULL.
+                    diplo_by_country.get(&country_id).copied(),
+                    Option::<i64>::None, // active_war_count
+                    Option::<i64>::None, // battle_count
+                    party_by_country.get(&country_id).copied(),
+                    decree_by_country.get(&country_id).copied(),
+                    treaty_by_country.get(&country_id).copied(),
                 ])?;
                 written += 1;
             }
@@ -177,8 +307,9 @@ impl Db {
             )?;
             let mut ins_b = tx.prepare_cached(
                 "INSERT OR REPLACE INTO fact_building
-                    (snapshot_id, state_id, building_type_id, levels, building_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                    (snapshot_id, state_id, building_type_id, levels, building_count,
+                     staffing, throughput, goods_cost, profit, income_taxes, dividends)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for b in &data.buildings {
                 let bt_id = match self.building_type_ids.get(&b.building_type) {
@@ -191,7 +322,19 @@ impl Db {
                         id
                     }
                 };
-                ins_b.execute(params![snapshot_id, b.state_id, bt_id, b.levels, b.count])?;
+                ins_b.execute(params![
+                    snapshot_id,
+                    b.state_id,
+                    bt_id,
+                    b.levels,
+                    b.count,
+                    b.staffing,
+                    b.throughput,
+                    b.goods_cost,
+                    b.profit,
+                    b.income_taxes,
+                    b.dividends,
+                ])?;
             }
         }
 
@@ -199,8 +342,9 @@ impl Db {
         {
             let mut ins_m = tx.prepare_cached(
                 "INSERT OR REPLACE INTO fact_military
-                    (snapshot_id, country_id, army_units, navy_units, army_power, navy_power)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    (snapshot_id, country_id, army_units, navy_units, army_power, navy_power,
+                     total_manpower, avg_veterancy, formation_count, avg_organization)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             for m in &data.military {
                 if let Some(&country_id) = ref_to_id.get(&m.country_ref) {
@@ -210,7 +354,11 @@ impl Db {
                         m.army_units,
                         m.navy_units,
                         m.army_power,
-                        m.navy_power
+                        m.navy_power,
+                        m.total_manpower,
+                        m.avg_veterancy,
+                        m.formation_count,
+                        m.avg_organization,
                     ])?;
                 }
             }
@@ -220,8 +368,10 @@ impl Db {
         {
             let mut ins_p = tx.prepare_cached(
                 "INSERT OR REPLACE INTO fact_pop
-                    (snapshot_id, state_id, pop_type, culture_id, religion, pop_size, literate, pop_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    (snapshot_id, state_id, pop_type, culture_id, religion, pop_size, literate,
+                     pop_count, wealth, loyalists_and_radicals, political_strength,
+                     job_satisfaction, food_security, acceptance_value)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?;
             for p in &data.pops {
                 ins_p.execute(params![
@@ -232,8 +382,250 @@ impl Db {
                     p.religion,
                     p.size,
                     p.literate,
-                    p.count
+                    p.count,
+                    p.wealth,
+                    Option::<f64>::None, // loyalists_and_radicals — absent in this mod
+                    p.political_strength,
+                    Option::<f64>::None, // job_satisfaction — object in this mod
+                    p.food_security,
+                    p.acceptance_value,
                 ])?;
+            }
+        }
+
+        // Interest groups per country (Group 7).
+        {
+            let mut ins_ig = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_ig
+                    (snapshot_id, country_id, ig_type, clout, political_strength,
+                     radicals_pol_str, loyalists_pol_str, approval, in_government)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for ig in &data.interest_groups {
+                if let Some(&country_id) = ref_to_id.get(&ig.country_ref) {
+                    // political_strength = radicals + loyalists (no plain field in this mod).
+                    let pol = match (ig.radicals_pol_str, ig.loyalists_pol_str) {
+                        (None, None) => None,
+                        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+                    };
+                    ins_ig.execute(params![
+                        snapshot_id,
+                        country_id,
+                        ig.ig_type,
+                        ig.clout,
+                        pol,
+                        ig.radicals_pol_str,
+                        ig.loyalists_pol_str,
+                        ig.approval,
+                        ig.in_government,
+                    ])?;
+                }
+            }
+        }
+
+        // Companies aggregated per country (Group 8).
+        {
+            let mut ins_co = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_company
+                    (snapshot_id, country_id, company_count, total_profit, total_revenue)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for co in &data.companies {
+                if let Some(&country_id) = ref_to_id.get(&co.country_ref) {
+                    ins_co.execute(params![
+                        snapshot_id,
+                        country_id,
+                        co.count,
+                        co.profit,
+                        co.revenue,
+                    ])?;
+                }
+            }
+        }
+
+        // Building ownership matrix: owner country -> location country -> levels (Group 11).
+        {
+            // (owner_country_id, building_country_id|-1) -> summed levels.
+            let mut acc: HashMap<(i64, i64), f64> = HashMap::new();
+            for o in &data.building_ownership {
+                let Some(&owner_id) = ref_to_id.get(&o.owner_ref) else { continue };
+                let loc_id = data
+                    .building_state
+                    .get(&o.building_id)
+                    .and_then(|st| state_to_country.get(st))
+                    .copied()
+                    .unwrap_or(-1);
+                *acc.entry((owner_id, loc_id)).or_insert(0.0) += o.levels;
+            }
+            let mut ins_o = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_building_ownership
+                    (snapshot_id, owner_country_id, building_country_id, levels_owned)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for ((owner_id, loc_id), levels) in acc {
+                ins_o.execute(params![snapshot_id, owner_id, loc_id, levels])?;
+            }
+        }
+
+        // Owned-state instances (state→country map + per-state metrics).
+        {
+            let mut ins_s = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_state
+                    (snapshot_id, state_id, country_id, incorporated, infrastructure,
+                     infrastructure_usage, trade_capacity, trade_capacity_usage, wage, arable_land)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for s in &data.state_facts {
+                let country_id = s.country_ref.and_then(|cref| ref_to_id.get(&cref).copied());
+                ins_s.execute(params![
+                    snapshot_id,
+                    s.state_id,
+                    country_id,
+                    s.incorporated,
+                    s.infrastructure,
+                    s.infrastructure_usage,
+                    s.trade_capacity,
+                    s.trade_capacity_usage,
+                    s.wage,
+                    s.arable_land,
+                ])?;
+            }
+        }
+
+        // Group 14: pacts aggregated per (initiating country, action).
+        {
+            let mut acc: HashMap<(i64, String), (i64, Option<i64>)> = HashMap::new();
+            for p in &data.pacts {
+                let Some(&cid) = ref_to_id.get(&p.country_ref) else { continue };
+                let tgt = p.target_ref.and_then(|t| ref_to_id.get(&t).copied());
+                let e = acc.entry((cid, p.action.clone())).or_insert((0, None));
+                e.0 += 1;
+                if tgt.is_some() {
+                    e.1 = tgt;
+                }
+            }
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_pact
+                    (snapshot_id, country_id, pact_action, target_id, pact_count)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for ((cid, action), (count, tgt)) in acc {
+                ins.execute(params![snapshot_id, cid, action, tgt, count])?;
+            }
+        }
+
+        // Group 16: civil wars aggregated per origin country.
+        {
+            let mut acc: HashMap<i64, (i64, f64, i64)> = HashMap::new(); // (count, prog_sum, prog_n)
+            for cw in &data.civil_wars {
+                if let Some(&cid) = ref_to_id.get(&cw.country_ref) {
+                    let e = acc.entry(cid).or_insert((0, 0.0, 0));
+                    e.0 += 1;
+                    if let Some(p) = cw.progress {
+                        e.1 += p;
+                        e.2 += 1;
+                    }
+                }
+            }
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_civil_war
+                    (snapshot_id, country_id, civil_war_count, avg_progress)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (cid, (count, psum, pn)) in acc {
+                let avg = if pn > 0 { Some(psum / pn as f64) } else { None };
+                ins.execute(params![snapshot_id, cid, count, avg])?;
+            }
+        }
+
+        // Group 17: political movements aggregated per country.
+        {
+            let mut acc: HashMap<i64, (i64, f64)> = HashMap::new(); // (count, max_radicalism)
+            for m in &data.movements {
+                if let Some(&cid) = ref_to_id.get(&m.country_ref) {
+                    let e = acc.entry(cid).or_insert((0, f64::MIN));
+                    e.0 += 1;
+                    if let Some(rad) = m.radicalism {
+                        e.1 = e.1.max(rad);
+                    }
+                }
+            }
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_political_movement
+                    (snapshot_id, country_id, movement_count, max_radicalism)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (cid, (count, maxrad)) in acc {
+                let maxrad = if maxrad == f64::MIN { None } else { Some(maxrad) };
+                ins.execute(params![snapshot_id, cid, count, maxrad])?;
+            }
+        }
+
+        // Group 18: famines aggregated per country (state handle -> state_id -> country).
+        {
+            let mut acc: HashMap<i64, i64> = HashMap::new();
+            for f in &data.famines {
+                // famine.state is a handle; its low-24 bits are the state_id.
+                let state_id = f.state_ref & 0x00FF_FFFF;
+                if let Some(&cid) = state_to_country.get(&state_id) {
+                    *acc.entry(cid).or_insert(0) += 1;
+                }
+            }
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_famine
+                    (snapshot_id, country_id, famine_count, total_deaths, total_birth_deficit)
+                 VALUES (?1, ?2, ?3, NULL, NULL)",
+            )?;
+            for (cid, count) in acc {
+                ins.execute(params![snapshot_id, cid, count])?;
+            }
+        }
+
+        // Group 19: power blocs.
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_power_bloc
+                    (snapshot_id, bloc_name, leader_country_id, member_count, cohesion, mandate_progress)
+                 VALUES (?1, ?2, ?3, NULL, ?4, NULL)",
+            )?;
+            for b in &data.power_blocs {
+                let leader = b.leader_ref.and_then(|l| ref_to_id.get(&l).copied());
+                ins.execute(params![snapshot_id, b.bloc_name, leader, b.cohesion])?;
+            }
+        }
+
+        // Group 20: straits.
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_strait
+                    (snapshot_id, strait_definition, owner_country_id, first_toll_rate, second_toll_rate)
+                 VALUES (?1, ?2, NULL, ?3, ?4)",
+            )?;
+            for s in &data.straits {
+                ins.execute(params![snapshot_id, s.definition, s.first_toll, s.second_toll])?;
+            }
+        }
+
+        // Group 21: world market goods prices.
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_market_price (snapshot_id, goods_id, price)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (goods_id, price) in &data.market_prices {
+                ins.execute(params![snapshot_id, goods_id, price])?;
+            }
+        }
+
+        // Group 22: per-religion fervor / war casualties.
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_culture
+                    (snapshot_id, culture_name, current_fervor, war_casualties)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for c in &data.cultures {
+                ins.execute(params![snapshot_id, c.name, c.fervor, c.war_casualties])?;
             }
         }
 

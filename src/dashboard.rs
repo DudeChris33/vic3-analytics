@@ -1,37 +1,214 @@
 //! A tiny self-contained analytics dashboard for `analysis.db`.
 //!
 //! `victoria3-etl dashboard [port]` starts a local HTTP server that serves a
-//! single HTML page (interactive SVG charts, no external/CDN dependencies) plus
-//! a small JSON API backed by read-only SQLite queries.
+//! single HTML page (an interactive graph builder — hand-rolled SVG charts, no
+//! external/CDN dependencies) plus a small JSON API backed by read-only SQLite
+//! queries. The page lets the user pick a chart type, a y-axis metric, a time
+//! frequency and a set of country tags; the unified `/api/chart` endpoint
+//! returns one pre-bucketed `dates` array shared by every series so line,
+//! stacked-area and stream charts can all be drawn from the same payload.
 
 use anyhow::{anyhow, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use tiny_http::{Header, Response, Server};
 
 const INDEX_HTML: &str = include_str!("../dashboard/index.html");
 
-/// Country-level metrics that map directly to a `fact_country` column.
-fn country_metric_col(metric: &str) -> Option<&'static str> {
-    match metric {
-        "gdp" => Some("gdp"),
-        "population" => Some("population"),
-        "prestige" => Some("prestige"),
-        "literacy" => Some("literacy"),
-        "avg_sol" => Some("avg_sol"),
-        "gold_reserves" => Some("gold_reserves"),
-        _ => None,
-    }
+/// How a chart metric's country dimension is reached.
+#[derive(Clone, Copy, PartialEq)]
+enum Join {
+    /// No country dimension — a single "World" series (market prices, globals).
+    World,
+    /// The fact table carries `country_id` directly (fact_country/military/ig/…).
+    Direct,
+    /// The fact is per-state; join `fact_state` on (snapshot_id, state_id) to get
+    /// the country (fact_pop / fact_building).
+    ViaState,
 }
 
-/// Military metrics that map to a `fact_military` column.
-fn military_metric_col(metric: &str) -> Option<&'static str> {
-    match metric {
-        "army_units" => Some("army_units"),
-        "navy_units" => Some("navy_units"),
-        "army_power" => Some("army_power"),
-        "navy_power" => Some("navy_power"),
-        _ => None,
+/// How a whitelisted metric maps to the database. `expr` is a full SQL aggregate
+/// expression over the aliased fact table `f` (e.g. `MAX(f.gdp)` or a ratio) and
+/// is taken only from this whitelist — never from request input.
+struct MetricSpec {
+    table: &'static str,
+    expr: &'static str,
+    join: Join,
+    /// Optional `(query-param-name, SQL predicate with one ?)` sub-filter.
+    filter: Option<(&'static str, &'static str)>,
+    /// Whether the filter predicate needs the `dim_building_type bt` join.
+    needs_bt_join: bool,
+}
+
+/// The single metric whitelist. `/api/chart` routes `metric` through here before
+/// building any SQL — column/expression text is never taken from request input.
+fn chart_metric(metric: &str) -> Option<MetricSpec> {
+    use Join::*;
+    let m = |table, expr, join| MetricSpec { table, expr, join, filter: None, needs_bt_join: false };
+    let mf = |table, expr, join, filter, bt| MetricSpec {
+        table,
+        expr,
+        join,
+        filter: Some(filter),
+        needs_bt_join: bt,
+    };
+    Some(match metric {
+        // ── Country core (fact_country) ──
+        "gdp" => m("fact_country", "MAX(f.gdp)", Direct),
+        "population" => m("fact_country", "MAX(f.population)", Direct),
+        "literacy" => m("fact_country", "AVG(f.literacy)", Direct),
+        "prestige" => m("fact_country", "MAX(f.prestige)", Direct),
+        "gold_reserves" => m("fact_country", "MAX(f.gold_reserves)", Direct),
+        "avg_sol" => m("fact_country", "AVG(f.avg_sol)", Direct),
+        "state_count" => m("fact_country", "MAX(f.state_count)", Direct),
+        "industry_ratio" => m("fact_country", "AVG(f.industry_ratio)", Direct),
+        "mil_strength" => m("fact_country", "MAX(f.mil_strength)", Direct),
+        // ── Country budget / pop_statistics / rankings / tech / events ──
+        "weekly_income" => m("fact_country", "MAX(f.weekly_income)", Direct),
+        "weekly_expenses" => m("fact_country", "MAX(f.weekly_expenses)", Direct),
+        "base_wage" => m("fact_country", "AVG(f.base_wage)", Direct),
+        "avg_productivity" => m("fact_country", "AVG(f.avg_productivity)", Direct),
+        "credit" => m("fact_country", "MAX(f.credit)", Direct),
+        "total_wealth" => m("fact_country", "MAX(f.total_wealth)", Direct),
+        "population_lower" => m("fact_country", "MAX(f.population_lower)", Direct),
+        "population_middle" => m("fact_country", "MAX(f.population_middle)", Direct),
+        "population_upper" => m("fact_country", "MAX(f.population_upper)", Direct),
+        "pop_participants" => m("fact_country", "MAX(f.pop_participants)", Direct),
+        "primary_pop" => m("fact_country", "MAX(f.primary_pop)", Direct),
+        "workforce_salaried" => m("fact_country", "MAX(f.workforce_salaried)", Direct),
+        "workforce_laborer" => m("fact_country", "MAX(f.workforce_laborer)", Direct),
+        "ranking_score" => m("fact_country", "MAX(f.ranking_score)", Direct),
+        "ranking_prestige" => m("fact_country", "MAX(f.ranking_prestige)", Direct),
+        "tech_count" => m("fact_country", "MAX(f.tech_count)", Direct),
+        "diplo_play_count" => m("fact_country", "MAX(f.diplo_play_count)", Direct),
+        "party_active_count" => m("fact_country", "MAX(f.party_active_count)", Direct),
+        "decree_count" => m("fact_country", "MAX(f.decree_count)", Direct),
+        "treaty_count" => m("fact_country", "MAX(f.treaty_count)", Direct),
+        // ── Military (fact_military) ──
+        "army_units" => m("fact_military", "MAX(f.army_units)", Direct),
+        "navy_units" => m("fact_military", "MAX(f.navy_units)", Direct),
+        "army_power" => m("fact_military", "MAX(f.army_power)", Direct),
+        "navy_power" => m("fact_military", "MAX(f.navy_power)", Direct),
+        "total_manpower" => m("fact_military", "MAX(f.total_manpower)", Direct),
+        "avg_veterancy" => m("fact_military", "AVG(f.avg_veterancy)", Direct),
+        "formation_count" => m("fact_military", "MAX(f.formation_count)", Direct),
+        "avg_organization" => m("fact_military", "AVG(f.avg_organization)", Direct),
+        // ── State (fact_state, country_id direct) ──
+        "state_infrastructure" => m("fact_state", "SUM(f.infrastructure)", Direct),
+        "state_trade_capacity" => m("fact_state", "SUM(f.trade_capacity)", Direct),
+        "state_wage" => m("fact_state", "AVG(f.wage)", Direct),
+        "state_arable_land" => m("fact_state", "SUM(f.arable_land)", Direct),
+        // ── Interest groups (fact_ig, filter ig_type) ──
+        "ig_clout" => mf("fact_ig", "AVG(f.clout)", Direct, ("ig_type", "f.ig_type = ?"), false),
+        "ig_political_strength" => {
+            mf("fact_ig", "SUM(f.political_strength)", Direct, ("ig_type", "f.ig_type = ?"), false)
+        }
+        "ig_approval" => {
+            mf("fact_ig", "AVG(f.approval)", Direct, ("ig_type", "f.ig_type = ?"), false)
+        }
+        "ig_in_government" => {
+            mf("fact_ig", "SUM(f.in_government)", Direct, ("ig_type", "f.ig_type = ?"), false)
+        }
+        // ── Companies (fact_company) ──
+        "company_count" => m("fact_company", "MAX(f.company_count)", Direct),
+        "company_profit" => m("fact_company", "MAX(f.total_profit)", Direct),
+        "company_revenue" => m("fact_company", "MAX(f.total_revenue)", Direct),
+        // ── Population (fact_pop via state, filter pop_type) ──
+        "pop_size" => mf("fact_pop", "SUM(f.pop_size)", ViaState, ("pop_type", "f.pop_type = ?"), false),
+        "pop_literate" => {
+            mf("fact_pop", "SUM(f.literate)", ViaState, ("pop_type", "f.pop_type = ?"), false)
+        }
+        "pop_count" => {
+            mf("fact_pop", "SUM(f.pop_count)", ViaState, ("pop_type", "f.pop_type = ?"), false)
+        }
+        "pop_literacy_rate" => mf(
+            "fact_pop",
+            "SUM(f.literate)*1.0/NULLIF(SUM(f.pop_size),0)",
+            ViaState,
+            ("pop_type", "f.pop_type = ?"),
+            false,
+        ),
+        "pop_wealth" => {
+            mf("fact_pop", "AVG(f.wealth)", ViaState, ("pop_type", "f.pop_type = ?"), false)
+        }
+        "pop_food_security" => {
+            mf("fact_pop", "AVG(f.food_security)", ViaState, ("pop_type", "f.pop_type = ?"), false)
+        }
+        // ── Buildings (fact_building via state, filter building_type) ──
+        "building_levels" => {
+            mf("fact_building", "SUM(f.levels)", ViaState, ("building_type", "bt.code = ?"), true)
+        }
+        "building_count" => mf(
+            "fact_building",
+            "SUM(f.building_count)",
+            ViaState,
+            ("building_type", "bt.code = ?"),
+            true,
+        ),
+        "building_profit" => {
+            mf("fact_building", "SUM(f.profit)", ViaState, ("building_type", "bt.code = ?"), true)
+        }
+        "building_staffing" => mf(
+            "fact_building",
+            "AVG(f.staffing)",
+            ViaState,
+            ("building_type", "bt.code = ?"),
+            true,
+        ),
+        // ── World-level: market / straits / cultures / globals ──
+        "market_goods_price" => mf(
+            "fact_market_price",
+            "AVG(f.price)",
+            World,
+            ("goods_type", "f.goods_id = ?"),
+            false,
+        ),
+        "strait_first_toll" => mf(
+            "fact_strait",
+            "MAX(f.first_toll_rate)",
+            World,
+            ("strait_name", "f.strait_definition = ?"),
+            false,
+        ),
+        "strait_second_toll" => mf(
+            "fact_strait",
+            "MAX(f.second_toll_rate)",
+            World,
+            ("strait_name", "f.strait_definition = ?"),
+            false,
+        ),
+        "culture_fervor" => mf(
+            "fact_culture",
+            "AVG(f.current_fervor)",
+            World,
+            ("culture_name", "f.culture_name = ?"),
+            false,
+        ),
+        "culture_casualties" => mf(
+            "fact_culture",
+            "MAX(f.war_casualties)",
+            World,
+            ("culture_name", "f.culture_name = ?"),
+            false,
+        ),
+        "global_num_countries" => m("snapshots", "MAX(f.num_countries)", World),
+        "global_wars" => m("snapshots", "MAX(f.cumulative_wars)", World),
+        "global_power_blocs" => m("snapshots", "MAX(f.num_power_blocs)", World),
+        "global_avg_prestige" => m("snapshots", "AVG(f.avg_prestige)", World),
+        "global_highest_prestige" => m("snapshots", "MAX(f.highest_prestige)", World),
+        _ => return None,
+    })
+}
+
+/// SQL expression producing the bucket key for a frequency. The key doubles as
+/// the `dates` array element returned to the frontend.
+fn bucket_expr(freq: &str) -> &'static str {
+    match freq {
+        "yearly" => "strftime('%Y', s.game_date)",
+        "5yearly" => "CAST(CAST(s.game_year / 5 AS INTEGER) * 5 AS TEXT)",
+        // default: monthly
+        _ => "strftime('%Y-%m', s.game_date)",
     }
 }
 
@@ -61,17 +238,13 @@ pub fn serve(db_path: &str, port: u16) -> Result<()> {
 fn handle(conn: &Connection, url: &str) -> Result<(String, &'static str)> {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let params = parse_query(query);
-    let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
 
     let json_body = match path {
         "/" | "/index.html" => return Ok((INDEX_HTML.to_string(), "text/html; charset=utf-8")),
         "/api/summary" => api_summary(conn)?,
         "/api/tags" => api_tags(conn)?,
-        "/api/timeline" => api_timeline(conn, get("metric").unwrap_or("gdp"), get("tags").unwrap_or(""))?,
-        "/api/rankings" => api_rankings(conn, get("metric").unwrap_or("gdp"))?,
-        "/api/industrialization" => api_industrialization(conn)?,
-        "/api/demographics" => api_demographics(conn)?,
-        "/api/military" => api_military(conn)?,
+        "/api/filters" => api_filters(conn)?,
+        "/api/chart" => api_chart(conn, &params)?,
         _ => return Ok((json!({ "error": "not found" }).to_string(), "application/json")),
     };
     Ok((json_body.to_string(), "application/json"))
@@ -144,105 +317,153 @@ fn api_summary(conn: &Connection) -> Result<Value> {
     Ok(row)
 }
 
-/// The top 12 countries by latest GDP — the default selection for charts.
+/// All country tags ordered by latest GDP (descending). The first 12 are
+/// flagged `top12` so the country picker can pre-select a sensible default.
 fn api_tags(conn: &Connection) -> Result<Value> {
     let mut stmt = conn.prepare(
         "SELECT c.tag FROM fact_country f JOIN dim_country c ON c.country_id=f.country_id
          WHERE f.snapshot_id=(SELECT MAX(snapshot_id) FROM snapshots)
-         ORDER BY f.gdp DESC NULLS LAST LIMIT 12",
+         ORDER BY f.gdp DESC NULLS LAST",
     )?;
     let tags: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(json!({ "tags": tags }))
+    let out: Vec<Value> = tags
+        .iter()
+        .enumerate()
+        .map(|(i, t)| json!({ "tag": t, "top12": i < 12 }))
+        .collect();
+    Ok(json!({ "tags": out }))
 }
 
-fn api_timeline(conn: &Connection, metric: &str, tags_csv: &str) -> Result<Value> {
-    let tags: Vec<&str> = tags_csv.split(',').filter(|s| !s.is_empty()).collect();
-    let (table, col) = if let Some(c) = country_metric_col(metric) {
-        ("fact_country", c)
-    } else if let Some(c) = military_metric_col(metric) {
-        ("fact_military", c)
-    } else {
-        return Err(anyhow!("unknown metric '{metric}'"));
-    };
-
-    let sql = format!(
-        "SELECT s.game_date, f.{col} FROM {table} f
-         JOIN snapshots s ON s.snapshot_id=f.snapshot_id
-         JOIN dim_country c ON c.country_id=f.country_id
-         WHERE c.tag = ?1 ORDER BY s.game_date"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-
-    let mut series = Vec::new();
-    for tag in tags {
-        let points: Vec<Value> = stmt
-            .query_map([tag], |r| {
-                Ok(json!([r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?]))
-            })?
+/// Distinct values for every filterable dimension, so the frontend can populate
+/// its sub-dropdowns without hardcoding. `ig_types` / `strait_names` are empty
+/// until those entities are extracted (Phase 2); `goods_codes` is empty until
+/// `dim_goods` is populated.
+fn api_filters(conn: &Connection) -> Result<Value> {
+    let distinct = |sql: &str| -> Result<Vec<String>> {
+        let mut stmt = conn.prepare(sql)?;
+        let v: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<_>>()?;
-        series.push(json!({ "tag": tag, "points": points }));
-    }
-    Ok(json!({ "metric": metric, "series": series }))
-}
-
-fn api_rankings(conn: &Connection, metric: &str) -> Result<Value> {
-    let (table, col) = if let Some(c) = country_metric_col(metric) {
-        ("fact_country", c)
-    } else if let Some(c) = military_metric_col(metric) {
-        ("fact_military", c)
-    } else {
-        return Err(anyhow!("unknown metric '{metric}'"));
+        Ok(v)
     };
+    Ok(json!({
+        "pop_types": distinct("SELECT DISTINCT pop_type FROM fact_pop WHERE pop_type<>'' ORDER BY pop_type")?,
+        "religions": distinct("SELECT DISTINCT religion FROM fact_pop WHERE religion<>'' ORDER BY religion")?,
+        "building_types": distinct("SELECT code FROM dim_building_type ORDER BY code")?,
+        // dim_goods is unpopulated; market prices are keyed by raw goods_id.
+        "goods_codes": distinct("SELECT DISTINCT CAST(goods_id AS TEXT) FROM fact_market_price ORDER BY goods_id")?,
+        "ig_types": distinct("SELECT DISTINCT ig_type FROM fact_ig ORDER BY ig_type")?,
+        "strait_names": distinct("SELECT DISTINCT strait_definition FROM fact_strait ORDER BY strait_definition")?,
+        "culture_names": distinct("SELECT DISTINCT culture_name FROM fact_culture ORDER BY culture_name")?,
+    }))
+}
+
+/// The unified time-series endpoint. Returns
+/// `{ dates: [bucket, …], series: [{ tag, values: [f64|null, …] }, …] }`
+/// where every series is aligned to the shared `dates` array (null where a tag
+/// has no data in that bucket). Frequency bucketing is done in SQL; the metric
+/// is whitelisted via `chart_metric` so request input never reaches the column.
+fn api_chart(conn: &Connection, params: &[(String, String)]) -> Result<Value> {
+    let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let metric = get("metric").unwrap_or("gdp");
+    let tags_csv = get("tags").unwrap_or("");
+    let freq = get("freq").unwrap_or("monthly");
+
+    let spec = chart_metric(metric).ok_or_else(|| anyhow!("unknown metric '{metric}'"))?;
+    let bucket = bucket_expr(freq);
+
+    // Country-dimension SQL pieces per join mode.
+    let (tag_sel, country_join, use_tags) = match spec.join {
+        Join::World => ("'World'", String::new(), false),
+        Join::Direct => ("c.tag", "JOIN dim_country c ON c.country_id = f.country_id".into(), true),
+        Join::ViaState => (
+            "c.tag",
+            "JOIN fact_state s2 ON s2.snapshot_id = f.snapshot_id AND s2.state_id = f.state_id \
+             JOIN dim_country c ON c.country_id = s2.country_id"
+                .into(),
+            true,
+        ),
+    };
+    let bt_join = if spec.needs_bt_join {
+        "JOIN dim_building_type bt ON bt.building_type_id = f.building_type_id"
+    } else {
+        ""
+    };
+
+    // Bind values in order: tags…, then optional filter value.
+    let mut binds: Vec<String> = Vec::new();
+    let mut where_parts: Vec<String> = Vec::new();
+    let tags: Vec<&str> = tags_csv.split(',').filter(|s| !s.is_empty()).collect();
+    if use_tags {
+        if tags.is_empty() {
+            return Ok(json!({ "metric": metric, "dates": [], "series": [] }));
+        }
+        let ph = tags.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        where_parts.push(format!("c.tag IN ({ph})"));
+        binds.extend(tags.iter().map(|t| t.to_string()));
+    }
+    if let Some((param, pred)) = spec.filter {
+        if let Some(val) = get(param) {
+            if !val.is_empty() {
+                where_parts.push(pred.to_string());
+                binds.push(val.to_string());
+            }
+        }
+    }
+    let where_sql = if where_parts.is_empty() { "1=1".into() } else { where_parts.join(" AND ") };
+
     let sql = format!(
-        "SELECT c.tag, f.{col} FROM {table} f JOIN dim_country c ON c.country_id=f.country_id
-         WHERE f.snapshot_id=(SELECT MAX(snapshot_id) FROM snapshots) AND f.{col} IS NOT NULL
-         ORDER BY f.{col} DESC LIMIT 15"
+        "SELECT {bucket} AS bucket, {tag_sel} AS tag, {expr} AS val
+         FROM {table} f
+         JOIN snapshots s ON s.snapshot_id = f.snapshot_id
+         {country_join} {bt_join}
+         WHERE {where_sql}
+         GROUP BY bucket, tag
+         ORDER BY bucket",
+        expr = spec.expr,
+        table = spec.table,
     );
+
     let mut stmt = conn.prepare(&sql)?;
-    let rows: Vec<Value> = stmt
-        .query_map([], |r| Ok(json!([r.get::<_, String>(0)?, r.get::<_, f64>(1)?])))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(json!({ "metric": metric, "rows": rows }))
-}
-
-fn api_industrialization(conn: &Connection) -> Result<Value> {
-    let mut stmt = conn.prepare(
-        "SELECT bt.code, SUM(f.levels) lv FROM fact_building f
-         JOIN dim_building_type bt ON bt.building_type_id=f.building_type_id
-         WHERE f.snapshot_id=(SELECT MAX(snapshot_id) FROM snapshots)
-         GROUP BY bt.code ORDER BY lv DESC LIMIT 12",
-    )?;
-    let rows: Vec<Value> = stmt
-        .query_map([], |r| Ok(json!([r.get::<_, String>(0)?, r.get::<_, i64>(1)?])))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(json!({ "rows": rows }))
-}
-
-fn api_demographics(conn: &Connection) -> Result<Value> {
-    let mut stmt = conn.prepare(
-        "SELECT religion, SUM(pop_size) sz FROM fact_pop
-         WHERE snapshot_id=(SELECT MAX(snapshot_id) FROM snapshots) AND religion <> ''
-         GROUP BY religion ORDER BY sz DESC LIMIT 12",
-    )?;
-    let rows: Vec<Value> = stmt
-        .query_map([], |r| Ok(json!([r.get::<_, String>(0)?, r.get::<_, f64>(1)?])))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(json!({ "rows": rows }))
-}
-
-fn api_military(conn: &Connection) -> Result<Value> {
-    let mut stmt = conn.prepare(
-        "SELECT c.tag, m.army_units, m.navy_units FROM fact_military m
-         JOIN dim_country c ON c.country_id=m.country_id
-         WHERE m.snapshot_id=(SELECT MAX(snapshot_id) FROM snapshots)
-         ORDER BY (m.army_units + m.navy_units) DESC LIMIT 12",
-    )?;
-    let rows: Vec<Value> = stmt
-        .query_map([], |r| {
-            Ok(json!([r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?]))
+    let rows: Vec<(String, String, Option<f64>)> = stmt
+        .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<f64>>(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(json!({ "rows": rows }))
+
+    // Shared dates array: distinct buckets in sorted (query) order.
+    let mut dates: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (b, _, _) in &rows {
+        if seen.insert(b.as_str()) {
+            dates.push(b.clone());
+        }
+    }
+    let date_idx: HashMap<&str, usize> =
+        dates.iter().enumerate().map(|(i, d)| (d.as_str(), i)).collect();
+
+    // Series tags: requested tags for per-country joins, else a single "World".
+    let series_tags: Vec<String> =
+        if use_tags { tags.iter().map(|t| t.to_string()).collect() } else { vec!["World".into()] };
+
+    let mut series = Vec::new();
+    for tag in &series_tags {
+        let mut values: Vec<Value> = vec![Value::Null; dates.len()];
+        let mut any = false;
+        for (b, t, v) in &rows {
+            if t == tag {
+                if let Some(&i) = date_idx.get(b.as_str()) {
+                    values[i] = json!(v);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            series.push(json!({ "tag": tag, "values": values }));
+        }
+    }
+
+    Ok(json!({ "metric": metric, "dates": dates, "series": series }))
 }
