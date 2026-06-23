@@ -12,3 +12,6 @@ input_saves/
 
 # Derived token table (PDX doesn't allow redistributing token mappings)
 tokens.json
+
+# Vic3 Savegame Files (big)
+*.v3
