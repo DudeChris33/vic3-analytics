@@ -3,12 +3,24 @@
 _Hygiene: max 5 bullets per section. Outcomes over narrative. Archive when resolved._
 
 ## Current Focus
+- **tokens.json REGENERATED & VALIDATED (2026-06-22).** The old hand-derived table was
+  systematically mis-labelled in the pop_statistics/headline region. Replaced via melt-alignment:
+  `victoria3-etl gentokens` aligns the SAME save in binary (`tokens/_gamestate.bin`) vs plaintext
+  (`tokens/_text_body.txt`) atom-by-atom and majority-votes id→name. 1241 entries (was 913);
+  0 unresolved top-level keys on both this save AND input_saves/autosave_1; all 11 previously-known
+  corrupt ids now correct (21870=infamy, 22335=population_radicals, …). Pipeline:
+  `python tokens/extract.py` (carve the two `.v3` saves) → `gentokens`. Token table is game-version
+  (1.13.8) keyed, so it serves every input save regardless of mod.
+- `curated_field_extractions.md` (Phase 3) DONE & in planning/done/. Full regen complete
+  (930 snapshots, 1178–1258). Fixing tokens required 2 extract.rs corrections (see Key Decisions):
+  dispatcher keys `timed_modifiers`→`states`, `religion`→`cultures`; population=Σstrata,
+  avg_sol from `avgsoltrend` (was the ~10 625 aggregate; now correct, dataset avg 9.8). Residual:
+  battle `power_ratio` NULL (`initial_power_ratio` not in token table); 2 saves unparseable.
 - `new_field_extractions.md` DONE (all 22 groups + dashboard wiring; full analysis.db regen).
-  Next candidate: per-sub-dimension filter coverage is partial; mod-specific globals (coups/disasters/veil) not found in save.
 
 ## Discovery findings (autosave_1, Realms-of-Exether mod)
 _Source-of-truth corrections; full details now in CLAUDE.md (State→Country) + Watch List._
-- State→country = `timed_modifiers.database[*].country` (NOT state_region_manager). `country_rankings` is a flat array, not a `database`. `cultures`→`religion.database` (fervor/casualties). pops/buildings carry no country ref.
+- State→country = `states.database[*].country` (NOT state_region_manager, which is static geography). `country_rankings` is a flat array, not a `database`. Per-culture fervor/casualties = `cultures.database`. pops/buildings carry no country ref. NOTE: pre-token-fix these were reached under the MISLABELLED keys `timed_modifiers`/`religion`; the correct token table exposes their true keys `states`/`cultures` (dispatcher arms updated 2026-06-22).
 - New raw-token discovery subcommands in main.rs: `tree <path...>`, `find <needle> [topkey]`, `sql "<query>"`. Use them to inspect nested structure / verify loaded columns.
 
 ## Key Decisions

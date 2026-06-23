@@ -104,6 +104,17 @@ CREATE TABLE IF NOT EXISTS fact_country (
     party_active_count INTEGER,
     decree_count       INTEGER,
     treaty_count       INTEGER,
+    -- Phase 3 (Tier A): additional confirmed-present scalars.
+    infamy                   REAL,
+    merchant_marine_shortage REAL,
+    gov_cash_reserves        REAL,    -- budget.government_cash_reserves_ownership
+    building_income          REAL,    -- budget.country_building_budget.income
+    building_expense         REAL,    -- budget.country_building_budget.expense
+    military_pol_strength    REAL,    -- pop_statistics.military_political_strength
+    pop_eligible_voters      INTEGER, -- pop_statistics.population_eligible_voters
+    population_slaves        INTEGER,
+    population_slave_workforce INTEGER,
+    slave_sol                REAL,    -- pop_statistics.slave_standard_of_living
     PRIMARY KEY (snapshot_id, country_id)
 ) WITHOUT ROWID;
 -- reverse-order covering index for per-country time series (index-only scan)
@@ -170,6 +181,11 @@ CREATE TABLE IF NOT EXISTS fact_state (
     trade_capacity_usage REAL,
     wage                 REAL,             -- pop_statistics.wage
     arable_land          REAL,
+    -- Phase 3 (Tier A): additional per-state scalars.
+    devastation          REAL,
+    colony_progress      REAL,
+    land                 REAL,
+    base_pop_bureaucracy_cost REAL,
     PRIMARY KEY (snapshot_id, state_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_fs_country ON fact_state(country_id, snapshot_id);
@@ -333,6 +349,72 @@ CREATE TABLE IF NOT EXISTS fact_culture (
     current_fervor REAL,
     war_casualties REAL,
     PRIMARY KEY (snapshot_id, culture_name)
+) WITHOUT ROWID;
+
+-- Phase 3 (Tier B): country budget broken into income/expense line items.
+-- The categories are `{values={per-building}}` objects with no scalar total, so
+-- `amount` is the sum of each category's values. Filter by `line_item`.
+CREATE TABLE IF NOT EXISTS fact_country_budget (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id  INTEGER NOT NULL REFERENCES dim_country(country_id),
+    line_item   TEXT    NOT NULL,            -- e.g. 'income_taxes', 'military_wages'
+    kind        TEXT    NOT NULL,            -- 'income' | 'expense'
+    amount      REAL,
+    PRIMARY KEY (snapshot_id, country_id, line_item)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_fcb_item ON fact_country_budget(line_item, snapshot_id);
+
+-- Phase 3 (Tier C): individual battles (world-level; charted as a scatter plot,
+-- one point per battle per snapshot it is alive in). Source: battle_manager.
+CREATE TABLE IF NOT EXISTS fact_battle (
+    snapshot_id         INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    battle_id           INTEGER NOT NULL,
+    attacker_battalions REAL,
+    defender_battalions REAL,
+    attacker_manpower   REAL,
+    defender_manpower   REAL,
+    attacker_morale     REAL,
+    defender_morale     REAL,
+    power_ratio         REAL,
+    PRIMARY KEY (snapshot_id, battle_id)
+) WITHOUT ROWID;
+
+-- Phase 3 (Tier C): per-country election confidence. Source: election_manager.
+CREATE TABLE IF NOT EXISTS fact_election (
+    snapshot_id          INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id           INTEGER NOT NULL REFERENCES dim_country(country_id),
+    electoral_confidence REAL,
+    PRIMARY KEY (snapshot_id, country_id)
+) WITHOUT ROWID;
+
+-- Phase 3 (Tier C): institutions per country (filter by institution).
+CREATE TABLE IF NOT EXISTS fact_institution (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id  INTEGER NOT NULL REFERENCES dim_country(country_id),
+    institution TEXT    NOT NULL,
+    investment  REAL,
+    growth      REAL,
+    PRIMARY KEY (snapshot_id, country_id, institution)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_finst_inst ON fact_institution(institution, snapshot_id);
+
+-- Phase 3 (Tier C): diplomatic tension/war support per country, aggregated.
+-- tension is attributed to relations.first.country; war_support to each war
+-- participant's country.
+CREATE TABLE IF NOT EXISTS fact_relation (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id  INTEGER NOT NULL REFERENCES dim_country(country_id),
+    max_tension REAL,
+    avg_tension REAL,
+    PRIMARY KEY (snapshot_id, country_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS fact_war (
+    snapshot_id    INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id     INTEGER NOT NULL REFERENCES dim_country(country_id),
+    max_war_support REAL,
+    avg_war_support REAL,
+    PRIMARY KEY (snapshot_id, country_id)
 ) WITHOUT ROWID;
 
 -- ─────────────── RUN BOOKKEEPING ───────────────

@@ -39,19 +39,39 @@ struct MetricSpec {
     filter: Option<(&'static str, &'static str)>,
     /// Whether the filter predicate needs the `dim_building_type bt` join.
     needs_bt_join: bool,
+    /// Raw scatter metric: `expr` is a bare column (no aggregate); `/api/chart`
+    /// returns one `{x, y}` point per row instead of a bucketed series.
+    raw: bool,
 }
 
 /// The single metric whitelist. `/api/chart` routes `metric` through here before
 /// building any SQL — column/expression text is never taken from request input.
 fn chart_metric(metric: &str) -> Option<MetricSpec> {
     use Join::*;
-    let m = |table, expr, join| MetricSpec { table, expr, join, filter: None, needs_bt_join: false };
+    let m = |table, expr, join| MetricSpec {
+        table,
+        expr,
+        join,
+        filter: None,
+        needs_bt_join: false,
+        raw: false,
+    };
     let mf = |table, expr, join, filter, bt| MetricSpec {
         table,
         expr,
         join,
         filter: Some(filter),
         needs_bt_join: bt,
+        raw: false,
+    };
+    // Raw scatter metric (World, one point per row). `expr` is a bare column.
+    let ms = |table, expr| MetricSpec {
+        table,
+        expr,
+        join: World,
+        filter: None,
+        needs_bt_join: false,
+        raw: true,
     };
     Some(match metric {
         // ── Country core (fact_country) ──
@@ -78,6 +98,22 @@ fn chart_metric(metric: &str) -> Option<MetricSpec> {
         "primary_pop" => m("fact_country", "MAX(f.primary_pop)", Direct),
         "workforce_salaried" => m("fact_country", "MAX(f.workforce_salaried)", Direct),
         "workforce_laborer" => m("fact_country", "MAX(f.workforce_laborer)", Direct),
+        "workforce_subsist" => m("fact_country", "MAX(f.workforce_subsist)", Direct),
+        "workforce_unemployed" => m("fact_country", "MAX(f.workforce_unemployed)", Direct),
+        "workforce_gov" => m("fact_country", "MAX(f.workforce_gov)", Direct),
+        "workforce_military" => m("fact_country", "MAX(f.workforce_military)", Direct),
+        "population_radicals" => m("fact_country", "MAX(f.population_radicals)", Direct),
+        "population_loyalists" => m("fact_country", "MAX(f.population_loyalists)", Direct),
+        "pop_eligible_voters" => m("fact_country", "MAX(f.pop_eligible_voters)", Direct),
+        "military_pol_strength" => m("fact_country", "MAX(f.military_pol_strength)", Direct),
+        "population_slaves" => m("fact_country", "MAX(f.population_slaves)", Direct),
+        "slave_sol" => m("fact_country", "AVG(f.slave_sol)", Direct),
+        // Phase 3 (Tier A) headline / budget scalars.
+        "infamy" => m("fact_country", "MAX(f.infamy)", Direct),
+        "merchant_marine_shortage" => m("fact_country", "MAX(f.merchant_marine_shortage)", Direct),
+        "gov_cash_reserves" => m("fact_country", "AVG(f.gov_cash_reserves)", Direct),
+        "building_income" => m("fact_country", "MAX(f.building_income)", Direct),
+        "building_expense" => m("fact_country", "MAX(f.building_expense)", Direct),
         "ranking_score" => m("fact_country", "MAX(f.ranking_score)", Direct),
         "ranking_prestige" => m("fact_country", "MAX(f.ranking_prestige)", Direct),
         "tech_count" => m("fact_country", "MAX(f.tech_count)", Direct),
@@ -96,9 +132,15 @@ fn chart_metric(metric: &str) -> Option<MetricSpec> {
         "avg_organization" => m("fact_military", "AVG(f.avg_organization)", Direct),
         // ── State (fact_state, country_id direct) ──
         "state_infrastructure" => m("fact_state", "SUM(f.infrastructure)", Direct),
+        "state_infrastructure_usage" => m("fact_state", "SUM(f.infrastructure_usage)", Direct),
         "state_trade_capacity" => m("fact_state", "SUM(f.trade_capacity)", Direct),
+        "state_trade_capacity_usage" => m("fact_state", "SUM(f.trade_capacity_usage)", Direct),
         "state_wage" => m("fact_state", "AVG(f.wage)", Direct),
         "state_arable_land" => m("fact_state", "SUM(f.arable_land)", Direct),
+        "state_devastation" => m("fact_state", "AVG(f.devastation)", Direct),
+        "state_colony_progress" => m("fact_state", "AVG(f.colony_progress)", Direct),
+        "state_land" => m("fact_state", "SUM(f.land)", Direct),
+        "state_bureaucracy_cost" => m("fact_state", "SUM(f.base_pop_bureaucracy_cost)", Direct),
         // ── Interest groups (fact_ig, filter ig_type) ──
         "ig_clout" => mf("fact_ig", "AVG(f.clout)", Direct, ("ig_type", "f.ig_type = ?"), false),
         "ig_political_strength" => {
@@ -135,6 +177,13 @@ fn chart_metric(metric: &str) -> Option<MetricSpec> {
         "pop_food_security" => {
             mf("fact_pop", "AVG(f.food_security)", ViaState, ("pop_type", "f.pop_type = ?"), false)
         }
+        "pop_political_strength" => mf(
+            "fact_pop",
+            "SUM(f.political_strength)",
+            ViaState,
+            ("pop_type", "f.pop_type = ?"),
+            false,
+        ),
         // ── Buildings (fact_building via state, filter building_type) ──
         "building_levels" => {
             mf("fact_building", "SUM(f.levels)", ViaState, ("building_type", "bt.code = ?"), true)
@@ -156,6 +205,57 @@ fn chart_metric(metric: &str) -> Option<MetricSpec> {
             ("building_type", "bt.code = ?"),
             true,
         ),
+        "building_income_taxes" => mf(
+            "fact_building",
+            "SUM(f.income_taxes)",
+            ViaState,
+            ("building_type", "bt.code = ?"),
+            true,
+        ),
+        "building_dividends" => mf(
+            "fact_building",
+            "SUM(f.dividends)",
+            ViaState,
+            ("building_type", "bt.code = ?"),
+            true,
+        ),
+        "building_goods_cost" => mf(
+            "fact_building",
+            "SUM(f.goods_cost)",
+            ViaState,
+            ("building_type", "bt.code = ?"),
+            true,
+        ),
+        // ── Budget line items (Tier B; filter line_item) ──
+        "budget_line" => {
+            mf("fact_country_budget", "SUM(f.amount)", Direct, ("line_item", "f.line_item = ?"), false)
+        }
+        // ── Elections / institutions / diplomacy (Tier C) ──
+        "election_confidence" => m("fact_election", "AVG(f.electoral_confidence)", Direct),
+        "institution_investment" => mf(
+            "fact_institution",
+            "SUM(f.investment)",
+            Direct,
+            ("institution", "f.institution = ?"),
+            false,
+        ),
+        "institution_growth" => mf(
+            "fact_institution",
+            "AVG(f.growth)",
+            Direct,
+            ("institution", "f.institution = ?"),
+            false,
+        ),
+        "relation_tension_max" => m("fact_relation", "MAX(f.max_tension)", Direct),
+        "relation_tension_avg" => m("fact_relation", "AVG(f.avg_tension)", Direct),
+        "war_support_max" => m("fact_war", "MAX(f.max_war_support)", Direct),
+        "war_support_avg" => m("fact_war", "AVG(f.avg_war_support)", Direct),
+        // ── Battles (Tier C; raw scatter, World) ──
+        "battle_attacker_battalions" => ms("fact_battle", "f.attacker_battalions"),
+        "battle_defender_battalions" => ms("fact_battle", "f.defender_battalions"),
+        "battle_attacker_manpower" => ms("fact_battle", "f.attacker_manpower"),
+        "battle_defender_manpower" => ms("fact_battle", "f.defender_manpower"),
+        "battle_power_ratio" => ms("fact_battle", "f.power_ratio"),
         // ── World-level: market / straits / cultures / globals ──
         "market_goods_price" => mf(
             "fact_market_price",
@@ -199,6 +299,47 @@ fn chart_metric(metric: &str) -> Option<MetricSpec> {
         "global_highest_prestige" => m("snapshots", "MAX(f.highest_prestige)", World),
         _ => return None,
     })
+}
+
+/// Raw scatter endpoint for `raw` metrics (World-level, one point per fact row).
+/// Returns `{ metric, scatter: true, points: [{ x, y }, …] }` where `x` is the
+/// fractional game year and `y` the bare metric column. An optional whitelisted
+/// sub-filter still applies; the column text comes only from the `MetricSpec`.
+fn api_scatter(
+    conn: &Connection,
+    metric: &str,
+    spec: &MetricSpec,
+    params: &[(String, String)],
+) -> Result<Value> {
+    let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let mut binds: Vec<String> = Vec::new();
+    let mut where_parts: Vec<String> = vec![format!("{} IS NOT NULL", spec.expr)];
+    if let Some((param, pred)) = spec.filter {
+        if let Some(val) = get(param) {
+            if !val.is_empty() {
+                where_parts.push(pred.to_string());
+                binds.push(val.to_string());
+            }
+        }
+    }
+    let where_sql = where_parts.join(" AND ");
+    let sql = format!(
+        "SELECT s.game_year + (CAST(strftime('%m', s.game_date) AS REAL) - 1) / 12.0 AS x,
+                {expr} AS y
+         FROM {table} f
+         JOIN snapshots s ON s.snapshot_id = f.snapshot_id
+         WHERE {where_sql}
+         ORDER BY x",
+        expr = spec.expr,
+        table = spec.table,
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let points: Vec<Value> = stmt
+        .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+            Ok(json!({ "x": r.get::<_, f64>(0)?, "y": r.get::<_, Option<f64>>(1)? }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(json!({ "metric": metric, "scatter": true, "points": points }))
 }
 
 /// SQL expression producing the bucket key for a frequency. The key doubles as
@@ -357,6 +498,8 @@ fn api_filters(conn: &Connection) -> Result<Value> {
         "ig_types": distinct("SELECT DISTINCT ig_type FROM fact_ig ORDER BY ig_type")?,
         "strait_names": distinct("SELECT DISTINCT strait_definition FROM fact_strait ORDER BY strait_definition")?,
         "culture_names": distinct("SELECT DISTINCT culture_name FROM fact_culture ORDER BY culture_name")?,
+        "budget_lines": distinct("SELECT DISTINCT line_item FROM fact_country_budget ORDER BY line_item")?,
+        "institutions": distinct("SELECT DISTINCT institution FROM fact_institution ORDER BY institution")?,
     }))
 }
 
@@ -372,6 +515,9 @@ fn api_chart(conn: &Connection, params: &[(String, String)]) -> Result<Value> {
     let freq = get("freq").unwrap_or("monthly");
 
     let spec = chart_metric(metric).ok_or_else(|| anyhow!("unknown metric '{metric}'"))?;
+    if spec.raw {
+        return api_scatter(conn, metric, &spec, params);
+    }
     let bucket = bucket_expr(freq);
 
     // Country-dimension SQL pieces per join mode.

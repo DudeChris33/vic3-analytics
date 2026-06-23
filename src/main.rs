@@ -65,6 +65,13 @@ fn main() -> Result<()> {
             args.get(1).map(String::as_str).unwrap_or("building_manager"),
             args.get(2).map(String::as_str).unwrap_or("owners"),
         ),
+        // gentokens [binary] [text] [out]  derive tokens.json by aligning a
+        // binary save against the same save in plaintext (melt-alignment).
+        "gentokens" => gen_tokens(
+            args.get(1).map(String::as_str).unwrap_or("tokens/_gamestate.bin"),
+            args.get(2).map(String::as_str).unwrap_or("tokens/_text_body.txt"),
+            args.get(3).map(String::as_str).unwrap_or("tokens.json"),
+        ),
         // `load [count]` — count omitted loads all saves.
         "load" => load(args.get(1).and_then(|s| s.parse::<usize>().ok())),
         "query" => db::Db::open(DB_PATH)?.verify(),
@@ -240,7 +247,17 @@ fn dump_db(save: &str, path: &[String]) -> Result<()> {
 /// `dump`/`scan`/`nfield` probes can't see (e.g. owner refs buried 2-3 levels in).
 fn tree_db(save: &str, path: &[String]) -> Result<()> {
     const MAX_DEPTH: usize = 4;
-    const MAX_BREADTH: usize = 30;
+    const MAX_BREADTH: usize = 80;
+    // Optional trailing `@N` arg selects the Nth (1-based) substantial entry, so a
+    // specific larger entry (e.g. a great power with a full pop_statistics) can be
+    // targeted rather than always the first.
+    // `@N` -> Nth substantial entry; `@=TAG` -> first entry whose render contains
+    // `definition = TAG` (target a specific country/state).
+    let (path, want_idx, want_tag): (&[String], usize, Option<String>) = match path.split_last() {
+        Some((last, head)) if last.starts_with("@=") => (head, 0, Some(last[2..].to_string())),
+        Some((last, head)) if last.starts_with('@') => (head, last[1..].parse().unwrap_or(1), None),
+        _ => (path, 1, None),
+    };
     let resolver = tokens::load(TOKENS_PATH)?;
     let data = std::fs::read(save).with_context(|| format!("reading {save}"))?;
     let mut r = TokenReader::from_slice(&data);
@@ -249,6 +266,7 @@ fn tree_db(save: &str, path: &[String]) -> Result<()> {
     }
     println!("path: {}\n", path.join("."));
 
+    let mut seen = 0usize;
     while let Some((id, val)) = nav::next_entry(&mut r, &resolver)? {
         let nav::Val::Object = val else { continue };
         let mut out: Vec<String> = Vec::new();
@@ -256,7 +274,18 @@ fn tree_db(save: &str, path: &[String]) -> Result<()> {
         // Count top-level (2-space-indented) fields to gauge substance.
         let top = out.iter().filter(|l| l.starts_with("  ") && !l.starts_with("    ")).count();
         if top >= 8 {
-            println!("first substantial entry id={id}:");
+            seen += 1;
+            if let Some(tag) = &want_tag {
+                let hit = out.iter().any(|l| {
+                    l.contains("definition") && l.split('=').nth(1).map(str::trim) == Some(tag.as_str())
+                });
+                if !hit {
+                    continue;
+                }
+            } else if seen < want_idx {
+                continue;
+            }
+            println!("substantial entry #{seen} id={id}:");
             for l in &out {
                 println!("{l}");
             }
@@ -462,6 +491,328 @@ fn find_walk<R: std::io::Read>(
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// gentokens: derive `tokens.json` by melt-alignment.
+//
+// Given the SAME save in two forms — a binary token stream and the equivalent
+// plaintext — we walk both as parallel "atom" streams (`{`, `}`, `=`, and
+// scalars/keys). PDX writes both in identical document order, so wherever the
+// binary side is a token id and the text side is an identifier word, that word
+// IS the id's name. Votes are tallied across the whole save and resolved by
+// majority, so the occasional local divergence (e.g. a packed value) can't
+// corrupt the result. This is the reproducible replacement for the old
+// hand-derived (and mis-labelled) table.
+// ---------------------------------------------------------------------------
+
+/// One structural unit of the binary stream.
+#[derive(Clone, Copy, Debug)]
+enum BAtom {
+    Open,
+    Close,
+    Eq,
+    Id(u16),
+    Scalar,
+}
+
+/// One structural unit of the text stream. `Name` carries an identifier-shaped
+/// word (a token-name candidate); quoted strings / numbers / dates are `Scalar`.
+#[derive(Debug)]
+enum TAtom {
+    Open,
+    Close,
+    Eq,
+    Name(String),
+    Scalar,
+}
+
+/// 0=open 1=close 2=eq 3=value — the alignment category of an atom.
+fn b_cat(a: &BAtom) -> u8 {
+    match a {
+        BAtom::Open => 0,
+        BAtom::Close => 1,
+        BAtom::Eq => 2,
+        _ => 3,
+    }
+}
+fn t_cat(a: &TAtom) -> u8 {
+    match a {
+        TAtom::Open => 0,
+        TAtom::Close => 1,
+        TAtom::Eq => 2,
+        _ => 3,
+    }
+}
+
+/// The binary token stream as peekable atoms with brace-depth tracking, so the
+/// aligner can look one atom ahead and drain a whole container when the two
+/// streams diverge.
+struct BStream<R: std::io::Read> {
+    r: TokenReader<R>,
+    peeked: Option<Option<BAtom>>,
+    depth: i64,
+}
+
+impl<R: std::io::Read> BStream<R> {
+    fn new(r: TokenReader<R>) -> Self {
+        Self { r, peeked: None, depth: 0 }
+    }
+    /// Read the next raw atom, collapsing every literal kind to `Scalar`.
+    fn lex(&mut self) -> Result<Option<BAtom>> {
+        Ok(match self.r.next()? {
+            None => None,
+            Some(Token::Open) => Some(BAtom::Open),
+            Some(Token::Close) => Some(BAtom::Close),
+            Some(Token::Equal) => Some(BAtom::Eq),
+            Some(Token::Id(id)) => Some(BAtom::Id(id)),
+            Some(_) => Some(BAtom::Scalar),
+        })
+    }
+    fn peek(&mut self) -> Result<Option<BAtom>> {
+        if self.peeked.is_none() {
+            self.peeked = Some(self.lex()?);
+        }
+        Ok(self.peeked.unwrap())
+    }
+    fn bump(&mut self) -> Result<Option<BAtom>> {
+        let a = self.peek()?;
+        self.peeked = None;
+        match a {
+            Some(BAtom::Open) => self.depth += 1,
+            Some(BAtom::Close) => self.depth -= 1,
+            _ => {}
+        }
+        Ok(a)
+    }
+}
+
+/// The plaintext save as a peekable atom stream, mirroring `BStream`'s interface
+/// (a minimal PDX lexer over raw bytes plus one-atom lookahead and depth).
+struct TStream<'a> {
+    b: &'a [u8],
+    i: usize,
+    peeked: Option<Option<TAtom>>,
+    depth: i64,
+}
+
+impl<'a> TStream<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Self { b, i: 0, peeked: None, depth: 0 }
+    }
+    fn lex(&mut self) -> Option<TAtom> {
+        loop {
+            while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+            if self.i >= self.b.len() {
+                return None;
+            }
+            match self.b[self.i] {
+                b'{' => {
+                    self.i += 1;
+                    return Some(TAtom::Open);
+                }
+                b'}' => {
+                    self.i += 1;
+                    return Some(TAtom::Close);
+                }
+                // An operator run (`=`, `==`, `>=`, `?=`, ...) is one `=` atom.
+                b'=' | b'<' | b'>' | b'!' | b'?' => {
+                    self.i += 1;
+                    while self.i < self.b.len()
+                        && matches!(self.b[self.i], b'=' | b'<' | b'>' | b'!' | b'?')
+                    {
+                        self.i += 1;
+                    }
+                    return Some(TAtom::Eq);
+                }
+                b'#' => {
+                    while self.i < self.b.len() && self.b[self.i] != b'\n' {
+                        self.i += 1;
+                    }
+                }
+                b'"' => {
+                    self.i += 1;
+                    while self.i < self.b.len() {
+                        match self.b[self.i] {
+                            b'\\' => self.i += 2,
+                            b'"' => {
+                                self.i += 1;
+                                break;
+                            }
+                            _ => self.i += 1,
+                        }
+                    }
+                    return Some(TAtom::Scalar);
+                }
+                _ => {
+                    let start = self.i;
+                    while self.i < self.b.len() {
+                        let d = self.b[self.i];
+                        if d.is_ascii_whitespace()
+                            || matches!(d, b'{' | b'}' | b'=' | b'<' | b'>' | b'"' | b'#')
+                        {
+                            break;
+                        }
+                        self.i += 1;
+                    }
+                    let w = &self.b[start..self.i];
+                    let has_alpha = w.iter().any(u8::is_ascii_alphabetic);
+                    let ok = w
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b':'));
+                    if has_alpha && ok {
+                        return Some(TAtom::Name(String::from_utf8_lossy(w).into_owned()));
+                    }
+                    return Some(TAtom::Scalar);
+                }
+            }
+        }
+    }
+    fn fill(&mut self) {
+        if self.peeked.is_none() {
+            self.peeked = Some(self.lex());
+        }
+    }
+    fn peek_cat(&mut self) -> Option<u8> {
+        self.fill();
+        self.peeked.as_ref().unwrap().as_ref().map(t_cat)
+    }
+    /// The peeked atom's name, cloned, iff it is a `Name`.
+    fn peek_name(&mut self) -> Option<String> {
+        self.fill();
+        match self.peeked.as_ref().unwrap() {
+            Some(TAtom::Name(w)) => Some(w.clone()),
+            _ => None,
+        }
+    }
+    fn bump(&mut self) {
+        self.fill();
+        match self.peeked.take().unwrap() {
+            Some(TAtom::Open) => self.depth += 1,
+            Some(TAtom::Close) => self.depth -= 1,
+            _ => {}
+        }
+    }
+}
+
+/// Derive a token table from a binary save (`bin_path`) and the same save as
+/// plaintext (`text_path`), writing JSON to `out_path`.
+fn gen_tokens(bin_path: &str, text_path: &str, out_path: &str) -> Result<()> {
+    use std::collections::{BTreeMap, HashMap};
+
+    let bin = std::fs::read(bin_path).with_context(|| format!("reading binary save {bin_path}"))?;
+    let txt = std::fs::read(text_path).with_context(|| format!("reading text save {text_path}"))?;
+    println!(
+        "aligning {:.1} MB binary against {:.1} MB text",
+        bin.len() as f64 / 1_048_576.0,
+        txt.len() as f64 / 1_048_576.0
+    );
+
+    let mut bs = BStream::new(TokenReader::from_slice(&bin));
+    let mut ts = TStream::new(&txt);
+
+    // id -> { name -> count } ballots.
+    let mut votes: HashMap<u16, HashMap<String, u32>> = HashMap::new();
+    let (mut steps, mut mismatches) = (0u64, 0u64);
+    let mut samples: Vec<String> = Vec::new();
+
+    loop {
+        let b = match bs.peek()? {
+            Some(b) => b,
+            None => break,
+        };
+        let tc = match ts.peek_cat() {
+            Some(c) => c,
+            None => break,
+        };
+        let bc = b_cat(&b);
+
+        if bc == tc {
+            // Aligned: a binary token id sitting where the text writes a name IS
+            // that id's name.
+            if let BAtom::Id(id) = b {
+                if let Some(name) = ts.peek_name() {
+                    *votes.entry(id).or_default().entry(name).or_insert(0) += 1;
+                }
+            }
+            bs.bump()?;
+            ts.bump();
+            steps += 1;
+            continue;
+        }
+
+        // Structural divergence: one side expressed a value the other packed
+        // differently. Consume the mismatched pair, then re-anchor by brace
+        // depth — drain whichever side is now deeper back to parity. A bounded
+        // drain (not a whole container) keeps surrounding data votable; any
+        // depth-neutral skew self-heals at the next boundary and is out-voted.
+        mismatches += 1;
+        if samples.len() < 20 {
+            samples.push(format!("  bin={b:?} txt_cat={tc} (bd={} td={})", bs.depth, ts.depth));
+        }
+        bs.bump()?;
+        ts.bump();
+        while bs.depth > ts.depth {
+            if bs.bump()?.is_none() {
+                break;
+            }
+        }
+        while ts.depth > bs.depth {
+            ts.fill();
+            if ts.peeked.as_ref().unwrap().is_none() {
+                break;
+            }
+            ts.bump();
+        }
+    }
+
+    // Resolve each id to its majority name.
+    let mut map: BTreeMap<u16, String> = BTreeMap::new();
+    let mut low_conf = 0u64;
+    let mut dropped = 0u64;
+    for (id, names) in &votes {
+        let total: u32 = names.values().sum();
+        let (best, &cnt) = names.iter().max_by_key(|(_, c)| **c).unwrap();
+        if cnt * 100 < total * 60 {
+            dropped += 1;
+            continue;
+        }
+        if cnt * 100 < total * 95 {
+            low_conf += 1;
+        }
+        map.insert(*id, best.clone());
+    }
+
+    // Write `{ "<id>": "<name>" }` sorted by id.
+    let mut out = String::from("{\n");
+    for (n, (id, name)) in map.iter().enumerate() {
+        let comma = if n + 1 < map.len() { "," } else { "" };
+        out.push_str(&format!("  \"{id}\": {}{comma}\n", serde_json::to_string(name)?));
+    }
+    out.push_str("}\n");
+    std::fs::write(out_path, &out).with_context(|| format!("writing {out_path}"))?;
+
+    println!(
+        "\n{steps} aligned atoms, {mismatches} structural mismatches re-synced.\n\
+         {} distinct ids resolved -> {out_path} ({low_conf} low-confidence, {dropped} dropped as ambiguous).",
+        map.len()
+    );
+    if !samples.is_empty() {
+        println!("\nfirst divergences:");
+        for s in &samples {
+            println!("{s}");
+        }
+    }
+    // Spot-check known anchors (meta header + a memory.md-recovered id).
+    for &(id, expect) in &[(21933u16, "meta_data"), (238, "version"), (21870, "infamy")] {
+        match map.get(&id) {
+            Some(name) => println!("anchor {id} = {name} (expected {expect})"),
+            None => println!("anchor {id} = <unresolved> (expected {expect})"),
+        }
+    }
+    Ok(())
 }
 
 /// Run an arbitrary read-only SQL query against `analysis.db` and print rows

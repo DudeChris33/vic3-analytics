@@ -50,6 +50,19 @@ pub struct CountryRecord {
     pub credit: Option<f64>,
     pub principal: Option<f64>,
     pub investment_pool: Option<f64>,
+    // Phase 3 (Tier A): additional headline / budget / pop_statistics scalars.
+    pub infamy: Option<f64>,
+    pub merchant_marine_shortage: Option<f64>,
+    pub gov_cash_reserves: Option<f64>,
+    pub building_income: Option<f64>,
+    pub building_expense: Option<f64>,
+    pub military_pol_strength: Option<f64>,
+    pub pop_eligible_voters: Option<f64>,
+    pub population_slaves: Option<f64>,
+    pub population_slave_workforce: Option<f64>,
+    pub slave_sol: Option<f64>,
+    // Phase 3 (Tier B): budget income/expense line items (line_item, kind, amount).
+    pub budget_lines: Vec<(String, &'static str, f64)>,
     // Group 3 rankings, Group 12 tech_count and Group 15 event counts reference
     // countries by ref (different managers), so they are carried in their own
     // collections and joined to fact_country via ref_to_id at load.
@@ -157,6 +170,11 @@ pub struct StateRecord {
     pub trade_capacity_usage: Option<f64>,
     pub wage: Option<f64>, // pop_statistics.wage
     pub arable_land: Option<f64>,
+    // Phase 3 (Tier A): additional per-state scalars.
+    pub devastation: Option<f64>,
+    pub colony_progress: Option<f64>,
+    pub land: Option<f64>,
+    pub base_pop_bureaucracy_cost: Option<f64>,
 }
 
 /// Combat units aggregated per country, split army vs navy.
@@ -228,6 +246,35 @@ pub struct CultureRecord {
     pub war_casualties: Option<f64>,
 }
 
+/// One battle (source: `battle_manager.database[*]`). World-level scatter point.
+#[derive(Debug)]
+pub struct BattleRecord {
+    pub battle_id: i64,
+    pub attacker_battalions: Option<f64>,
+    pub defender_battalions: Option<f64>,
+    pub attacker_manpower: Option<f64>,
+    pub defender_manpower: Option<f64>,
+    pub attacker_morale: Option<f64>,
+    pub defender_morale: Option<f64>,
+    pub power_ratio: Option<f64>,
+}
+
+/// Per-country election confidence (source: `election_manager.database[*]`).
+#[derive(Debug)]
+pub struct ElectionRecord {
+    pub country_ref: i64,
+    pub electoral_confidence: Option<f64>,
+}
+
+/// One institution of one country (source: `institutions.database[*]`).
+#[derive(Debug)]
+pub struct InstitutionRecord {
+    pub country_ref: i64,
+    pub institution: String,
+    pub investment: Option<f64>,
+    pub growth: Option<f64>,
+}
+
 /// World-level counters for one snapshot (Group 13).
 #[derive(Debug, Default)]
 pub struct Globals {
@@ -265,6 +312,14 @@ pub struct SaveData {
     pub straits: Vec<StraitRecord>,
     pub market_prices: Vec<(i64, f64)>,
     pub cultures: Vec<CultureRecord>,
+    // Phase 3 (Tier C).
+    pub battles: Vec<BattleRecord>,
+    pub elections: Vec<ElectionRecord>,
+    pub institutions: Vec<InstitutionRecord>,
+    /// (country_ref, tension) from relations.first.country.
+    pub relations: Vec<(i64, f64)>,
+    /// (country_ref, war_support) per war participant.
+    pub war_supports: Vec<(i64, f64)>,
     // Group 15 per-country event counts (country ref -> count).
     pub diplo_counts: HashMap<i64, i64>,
     pub decree_counts: HashMap<i64, i64>,
@@ -297,6 +352,11 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
     let mut straits: Vec<StraitRecord> = Vec::new();
     let mut market_prices: Vec<(i64, f64)> = Vec::new();
     let mut cultures: Vec<CultureRecord> = Vec::new();
+    let mut battles: Vec<BattleRecord> = Vec::new();
+    let mut elections: Vec<ElectionRecord> = Vec::new();
+    let mut institutions: Vec<InstitutionRecord> = Vec::new();
+    let mut relations: Vec<(i64, f64)> = Vec::new();
+    let mut war_supports: Vec<(i64, f64)> = Vec::new();
     let mut diplo_counts: HashMap<i64, i64> = HashMap::new();
     let mut decree_counts: HashMap<i64, i64> = HashMap::new();
     let mut treaty_counts: HashMap<i64, i64> = HashMap::new();
@@ -419,7 +479,10 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
                     r.skip_container()?;
                 }
             }
-            "religion" => {
+            // Per-culture fervor/war-casualties. (Pre-token-fix this DB was reached
+            // under the mislabelled key `religion`; with a correct token table it is
+            // its true top-level key `cultures`.)
+            "cultures" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
                     cultures = extract_cultures(&mut r, res)?;
@@ -429,7 +492,37 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
             "war_manager" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    globals.war_count = Some(count_entries(&mut r, res)?);
+                    let (count, supports) = extract_wars(&mut r, res)?;
+                    globals.war_count = Some(count);
+                    war_supports = supports;
+                    r.skip_container()?;
+                }
+            }
+            "battle_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    battles = extract_battles(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "election_manager" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    elections = extract_elections(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "institutions" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    institutions = extract_institutions(&mut r, res)?;
+                    r.skip_container()?;
+                }
+            }
+            "relations" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, res, "database")?;
+                    relations = extract_relations(&mut r, res)?;
                     r.skip_container()?;
                 }
             }
@@ -511,9 +604,11 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
                     r.skip_container()?;
                 }
             }
-            // `timed_modifiers` is (in this mod) the owned-state-instance DB —
-            // the source of the state→country map and per-state metrics (Group 4).
-            "timed_modifiers" => {
+            // The owned-state-instance DB — source of the state→country map and
+            // per-state metrics (Group 4). (Pre-token-fix this was reached under the
+            // mislabelled key `timed_modifiers`; with a correct token table it is its
+            // true top-level key `states`.)
+            "states" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
                     state_facts = extract_state_facts(&mut r, res)?;
@@ -609,6 +704,11 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
         straits,
         market_prices,
         cultures,
+        battles,
+        elections,
+        institutions,
+        relations,
+        war_supports,
         diplo_counts,
         decree_counts,
         treaty_counts,
@@ -742,9 +842,17 @@ where
             ("definition", Val::Scalar(s, _)) => rec.tag = s,
             ("is_main_tag", Val::Scalar(s, _)) => rec.is_main = s == "true",
             ("government", Val::Scalar(s, _)) => rec.government = Some(s),
+            ("infamy", Val::Scalar(s, _)) => rec.infamy = s.parse().ok(),
+            ("merchant_marine_shortage", Val::Scalar(s, _)) => {
+                rec.merchant_marine_shortage = s.parse().ok()
+            }
             ("gdp", Val::Object) => rec.gdp = read_trend_current(r, res)?,
             ("prestige", Val::Object) => rec.prestige = read_trend_current(r, res)?,
             ("literacy", Val::Object) => rec.literacy = read_trend_current(r, res)?,
+            // avg standard of living is the per-capita SoL trend; the
+            // `primary_cultures_standard_of_living` pop_statistics scalar is a large
+            // aggregate, not the 0–40 SoL the dashboard wants.
+            ("avgsoltrend", Val::Object) => rec.avg_sol = read_trend_current(r, res)?,
             ("budget", Val::Object) => parse_budget(r, res, &mut rec)?,
             ("pop_statistics", Val::Object) => {
                 // Group 1: full strata/workforce breakdown. Absent keys (e.g.
@@ -769,10 +877,27 @@ where
                         "population_military_workforce",
                         "population_laborer_workforce",
                         "total_wealth",
+                        "military_political_strength",
+                        "population_eligible_voters",
+                        "population_slaves",
+                        "population_slave_workforce",
+                        "slave_standard_of_living",
                     ],
                 )?;
-                rec.population = m.get("population_by_strata").copied();
-                rec.avg_sol = m.get("primary_cultures_standard_of_living").copied();
+                // Total population = sum of the three strata scalars (there is no
+                // single scalar total; `population_by_strata` is an array). avg_sol
+                // comes from the `avgsoltrend` trend, handled above.
+                rec.population = match (
+                    m.get("population_lower_strata"),
+                    m.get("population_middle_strata"),
+                    m.get("population_upper_strata"),
+                ) {
+                    (None, None, None) => None,
+                    (lo, mi, up) => {
+                        Some(lo.copied().unwrap_or(0.0) + mi.copied().unwrap_or(0.0)
+                            + up.copied().unwrap_or(0.0))
+                    }
+                };
                 rec.population_lower = m.get("population_lower_strata").copied();
                 rec.population_middle = m.get("population_middle_strata").copied();
                 rec.population_upper = m.get("population_upper_strata").copied();
@@ -787,6 +912,11 @@ where
                 rec.workforce_military = m.get("population_military_workforce").copied();
                 rec.workforce_laborer = m.get("population_laborer_workforce").copied();
                 rec.total_wealth = m.get("total_wealth").copied();
+                rec.military_pol_strength = m.get("military_political_strength").copied();
+                rec.pop_eligible_voters = m.get("population_eligible_voters").copied();
+                rec.population_slaves = m.get("population_slaves").copied();
+                rec.population_slave_workforce = m.get("population_slave_workforce").copied();
+                rec.slave_sol = m.get("slave_standard_of_living").copied();
             }
             // Any other container we don't care about: skip it whole.
             (_, Val::Object) => r.skip_container()?,
@@ -821,9 +951,69 @@ where
             ("credit", Val::Scalar(s, _)) => rec.credit = s.parse().ok(),
             ("principal", Val::Scalar(s, _)) => rec.principal = s.parse().ok(),
             ("investment_pool", Val::Scalar(s, _)) => rec.investment_pool = s.parse().ok(),
+            ("government_cash_reserves_ownership", Val::Scalar(s, _)) => {
+                rec.gov_cash_reserves = s.parse().ok()
+            }
+            ("country_building_budget", Val::Object) => parse_country_building_budget(r, res, rec)?,
             (_, Val::Object) => r.skip_container()?,
             (_, Val::Scalar(..)) => {}
         }
+    }
+    Ok(())
+}
+
+/// Parse `budget.country_building_budget` (positioned inside it). Pulls the scalar
+/// `income`/`expense` totals (Tier A) and the per-category `incomes`/`expenses`
+/// line items (Tier B). Each category is a `{ values={ building=amount … } }`
+/// object with no scalar total, so we sum its `values`.
+fn parse_country_building_budget<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+    rec: &mut CountryRecord,
+) -> Result<()>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    while let Some((key, val)) = nav::next_entry(r, res)? {
+        match (key.as_str(), val) {
+            ("income", Val::Scalar(s, _)) => rec.building_income = s.parse().ok(),
+            ("expense", Val::Scalar(s, _)) => rec.building_expense = s.parse().ok(),
+            ("incomes", Val::Object) => parse_budget_lines(r, res, &mut rec.budget_lines, "income")?,
+            ("expenses", Val::Object) => {
+                parse_budget_lines(r, res, &mut rec.budget_lines, "expense")?
+            }
+            (_, Val::Object) => r.skip_container()?,
+            (_, Val::Scalar(..)) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Parse an `incomes`/`expenses` object (positioned inside it). Each child is a
+/// budget category whose `values` sub-object holds per-building amounts; we push
+/// `(category, kind, sum-of-values)` for every category present (including 0).
+fn parse_budget_lines<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+    out: &mut Vec<(String, &'static str, f64)>,
+    kind: &'static str,
+) -> Result<()>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    while let Some((cat, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut sum = 0.0f64;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("values", Val::Object) => sum += nav::read_scalar_sum(r, res)?,
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        out.push((cat, kind, sum));
     }
     Ok(())
 }
@@ -1391,6 +1581,10 @@ where
             trade_capacity_usage: None,
             wage: None,
             arable_land: None,
+            devastation: None,
+            colony_progress: None,
+            land: None,
+            base_pop_bureaucracy_cost: None,
         };
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
@@ -1407,6 +1601,12 @@ where
                     rec.trade_capacity_usage = s.parse().ok()
                 }
                 ("arable_land", Val::Scalar(s, _)) => rec.arable_land = s.parse().ok(),
+                ("devastation", Val::Scalar(s, _)) => rec.devastation = s.parse().ok(),
+                ("colony_progress", Val::Scalar(s, _)) => rec.colony_progress = s.parse().ok(),
+                ("land", Val::Scalar(s, _)) => rec.land = s.parse().ok(),
+                ("base_pop_bureaucracy_cost", Val::Scalar(s, _)) => {
+                    rec.base_pop_bureaucracy_cost = s.parse().ok()
+                }
                 ("pop_statistics", Val::Object) => {
                     let m = read_object_scalars(r, res, &["wage"])?;
                     rec.wage = m.get("wage").copied();
@@ -1654,20 +1854,167 @@ where
     Ok(out)
 }
 
-/// Count the object entries of a `database` (positioned inside it).
-fn count_entries<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<i64>
+/// Iterate `battle_manager.database`; one record per battle (world-level scatter).
+fn extract_battles<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<BattleRecord>>
 where
     RES: TokenResolver,
     R: std::io::Read,
 {
-    let mut n = 0i64;
+    let mut out = Vec::new();
+    while let Some((id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let m = read_object_scalars(
+            r,
+            res,
+            &[
+                "attacker_start_battalions",
+                "defender_start_battalions",
+                "attacker_starting_manpower",
+                "defender_starting_manpower",
+                "attacker_starting_morale",
+                "defender_starting_morale",
+                "initial_power_ratio",
+            ],
+        )?;
+        // Skip empty/placeholder battles (no scale data at all).
+        if m.is_empty() {
+            continue;
+        }
+        out.push(BattleRecord {
+            battle_id: id.parse().unwrap_or(-1),
+            attacker_battalions: m.get("attacker_start_battalions").copied(),
+            defender_battalions: m.get("defender_start_battalions").copied(),
+            attacker_manpower: m.get("attacker_starting_manpower").copied(),
+            defender_manpower: m.get("defender_starting_manpower").copied(),
+            attacker_morale: m.get("attacker_starting_morale").copied(),
+            defender_morale: m.get("defender_starting_morale").copied(),
+            power_ratio: m.get("initial_power_ratio").copied(),
+        });
+    }
+    Ok(out)
+}
+
+/// Iterate `election_manager.database`; one record per country election.
+fn extract_elections<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<ElectionRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
     while let Some((_id, val)) = nav::next_entry(r, res)? {
-        if let Val::Object = val {
-            n += 1;
-            r.skip_container()?;
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut confidence: Option<f64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("electoral_confidence", Val::Scalar(s, _)) => confidence = s.parse().ok(),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let Some(country_ref) = country {
+            out.push(ElectionRecord { country_ref, electoral_confidence: confidence });
         }
     }
-    Ok(n)
+    Ok(out)
+}
+
+/// Iterate `institutions.database`; one record per (country, institution).
+fn extract_institutions<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<InstitutionRecord>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut institution: Option<String> = None;
+        let mut investment: Option<f64> = None;
+        let mut growth: Option<f64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("institution", Val::Scalar(s, _)) => institution = Some(s),
+                ("investment", Val::Scalar(s, _)) => investment = s.parse().ok(),
+                ("growth", Val::Scalar(s, _)) => growth = s.parse().ok(),
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let (Some(country_ref), Some(institution)) = (country, institution) {
+            out.push(InstitutionRecord { country_ref, institution, investment, growth });
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `relations.database`; one `(country_ref, tension)` per relation,
+/// attributed to `first.country`.
+fn extract_relations<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<(i64, f64)>>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        let mut country: Option<i64> = None;
+        let mut tension: Option<f64> = None;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                ("tension", Val::Scalar(s, _)) => tension = s.parse().ok(),
+                ("first", Val::Object) => {
+                    let m = read_object_scalars(r, res, &["country"])?;
+                    country = m.get("country").map(|v| *v as i64);
+                }
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+        if let (Some(c), Some(t)) = (country, tension) {
+            out.push((c, t));
+        }
+    }
+    Ok(out)
+}
+
+/// Iterate `war_manager.database`; return `(war_count, [(country_ref, war_support)])`
+/// over every war participant. Combines the war count (Group 13) with per-country
+/// war support in a single pass.
+fn extract_wars<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<(i64, Vec<(i64, f64)>)>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut count = 0i64;
+    let mut out = Vec::new();
+    while let Some((_id, val)) = nav::next_entry(r, res)? {
+        let Val::Object = val else { continue };
+        count += 1;
+        while let Some((k, v)) = nav::next_entry(r, res)? {
+            match (k.as_str(), v) {
+                // war_participants is a sequence of *unkeyed* objects; step over its
+                // braces with the raw reader (next_entry would read '{' as a key).
+                ("war_participants", Val::Object) => loop {
+                    match r.next()? {
+                        None | Some(Token::Close) => break,
+                        Some(Token::Open) => {
+                            let m = read_object_scalars(r, res, &["country", "war_support"])?;
+                            if let (Some(c), Some(s)) = (m.get("country"), m.get("war_support")) {
+                                out.push((*c as i64, *s));
+                            }
+                        }
+                        _ => {}
+                    }
+                },
+                (_, Val::Object) => r.skip_container()?,
+                (_, Val::Scalar(..)) => {}
+            }
+        }
+    }
+    Ok((count, out))
 }
 
 /// Tally, per country ref, how many `database` entries reference it through any of

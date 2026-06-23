@@ -210,10 +210,14 @@ impl Db {
                      workforce_laborer, total_wealth, weekly_income, weekly_expenses, base_wage,
                      avg_productivity, credit, principal, investment_pool, ranking_score,
                      ranking_prestige, tech_count, diplo_play_count, active_war_count,
-                     battle_count, party_active_count, decree_count, treaty_count)
+                     battle_count, party_active_count, decree_count, treaty_count,
+                     infamy, merchant_marine_shortage, gov_cash_reserves, building_income,
+                     building_expense, military_pol_strength, pop_eligible_voters,
+                     population_slaves, population_slave_workforce, slave_sol)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
-                     ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42)",
+                     ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42,
+                     ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52)",
             )?;
             let as_int = |v: Option<f64>| v.map(|x| x.round() as i64);
             for (country_id, c) in &resolved {
@@ -271,6 +275,17 @@ impl Db {
                     party_by_country.get(&country_id).copied(),
                     decree_by_country.get(&country_id).copied(),
                     treaty_by_country.get(&country_id).copied(),
+                    // Phase 3 (Tier A).
+                    c.infamy,
+                    c.merchant_marine_shortage,
+                    c.gov_cash_reserves,
+                    c.building_income,
+                    c.building_expense,
+                    c.military_pol_strength,
+                    as_int(c.pop_eligible_voters),
+                    as_int(c.population_slaves),
+                    as_int(c.population_slave_workforce),
+                    c.slave_sol,
                 ])?;
                 written += 1;
             }
@@ -472,8 +487,9 @@ impl Db {
             let mut ins_s = tx.prepare_cached(
                 "INSERT OR REPLACE INTO fact_state
                     (snapshot_id, state_id, country_id, incorporated, infrastructure,
-                     infrastructure_usage, trade_capacity, trade_capacity_usage, wage, arable_land)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     infrastructure_usage, trade_capacity, trade_capacity_usage, wage, arable_land,
+                     devastation, colony_progress, land, base_pop_bureaucracy_cost)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?;
             for s in &data.state_facts {
                 let country_id = s.country_ref.and_then(|cref| ref_to_id.get(&cref).copied());
@@ -488,6 +504,10 @@ impl Db {
                     s.trade_capacity_usage,
                     s.wage,
                     s.arable_land,
+                    s.devastation,
+                    s.colony_progress,
+                    s.land,
+                    s.base_pop_bureaucracy_cost,
                 ])?;
             }
         }
@@ -626,6 +646,114 @@ impl Db {
             )?;
             for c in &data.cultures {
                 ins.execute(params![snapshot_id, c.name, c.fervor, c.war_casualties])?;
+            }
+        }
+
+        // Tier B: country budget line items (one row per category present).
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_country_budget
+                    (snapshot_id, country_id, line_item, kind, amount)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (country_id, c) in &resolved {
+                for (line_item, kind, amount) in &c.budget_lines {
+                    ins.execute(params![snapshot_id, country_id, line_item, kind, amount])?;
+                }
+            }
+        }
+
+        // Tier C: battles (world-level scatter).
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_battle
+                    (snapshot_id, battle_id, attacker_battalions, defender_battalions,
+                     attacker_manpower, defender_manpower, attacker_morale, defender_morale,
+                     power_ratio)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            for b in &data.battles {
+                ins.execute(params![
+                    snapshot_id,
+                    b.battle_id,
+                    b.attacker_battalions,
+                    b.defender_battalions,
+                    b.attacker_manpower,
+                    b.defender_manpower,
+                    b.attacker_morale,
+                    b.defender_morale,
+                    b.power_ratio,
+                ])?;
+            }
+        }
+
+        // Tier C: per-country election confidence.
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_election
+                    (snapshot_id, country_id, electoral_confidence)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for e in &data.elections {
+                if let Some(&cid) = ref_to_id.get(&e.country_ref) {
+                    ins.execute(params![snapshot_id, cid, e.electoral_confidence])?;
+                }
+            }
+        }
+
+        // Tier C: institutions per (country, institution).
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_institution
+                    (snapshot_id, country_id, institution, investment, growth)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for i in &data.institutions {
+                if let Some(&cid) = ref_to_id.get(&i.country_ref) {
+                    ins.execute(params![snapshot_id, cid, i.institution, i.investment, i.growth])?;
+                }
+            }
+        }
+
+        // Tier C: diplomatic tension per country (max/avg over relations).
+        {
+            let mut acc: HashMap<i64, (f64, f64, i64)> = HashMap::new(); // (max, sum, n)
+            for (cref, tension) in &data.relations {
+                if let Some(&cid) = ref_to_id.get(cref) {
+                    let e = acc.entry(cid).or_insert((f64::MIN, 0.0, 0));
+                    e.0 = e.0.max(*tension);
+                    e.1 += *tension;
+                    e.2 += 1;
+                }
+            }
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_relation
+                    (snapshot_id, country_id, max_tension, avg_tension)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (cid, (max, sum, n)) in acc {
+                ins.execute(params![snapshot_id, cid, max, sum / n as f64])?;
+            }
+        }
+
+        // Tier C: war support per participant country (max/avg over wars).
+        {
+            let mut acc: HashMap<i64, (f64, f64, i64)> = HashMap::new(); // (max, sum, n)
+            for (cref, support) in &data.war_supports {
+                if let Some(&cid) = ref_to_id.get(cref) {
+                    let e = acc.entry(cid).or_insert((f64::MIN, 0.0, 0));
+                    e.0 = e.0.max(*support);
+                    e.1 += *support;
+                    e.2 += 1;
+                }
+            }
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_war
+                    (snapshot_id, country_id, max_war_support, avg_war_support)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (cid, (max, sum, n)) in acc {
+                ins.execute(params![snapshot_id, cid, max, sum / n as f64])?;
             }
         }
 

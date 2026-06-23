@@ -73,6 +73,7 @@
           <option value="line">Line</option>
           <option value="stacked_area">Stacked area</option>
           <option value="stream">Stream</option>
+          <option value="scatter">Scatter</option>
         </select>
       </div>
       <div class="ctl">
@@ -130,16 +131,27 @@ const METRIC_GROUPS = [
     ["gdp","GDP"],["population","Population"],["literacy","Literacy"],
     ["prestige","Prestige"],["gold_reserves","Gold reserves"],["avg_sol","Standard of living"],
     ["state_count","State count"],["industry_ratio","Industry ratio"],["mil_strength","Military strength index"],
+    ["infamy","Infamy"],["merchant_marine_shortage","Merchant marine shortage"],
   ]},
   { label: "Budget & Economy", metrics: [
     ["weekly_income","Weekly income"],["weekly_expenses","Weekly expenses"],["base_wage","Base wage"],
     ["avg_productivity","Avg productivity"],["credit","Credit"],["total_wealth","Total pop wealth"],
+    ["building_income","Building-sector income"],["building_expense","Building-sector expense"],
+    ["gov_cash_reserves","Govt cash reserves (ratio)"],
     ["tech_count","Technologies researched"],["ranking_score","Ranking score"],["ranking_prestige","Ranking prestige"],
+  ]},
+  { label: "Budget line items", sub: { dim:"budget_lines", param:"line_item", label:"Line item" }, metrics: [
+    ["budget_line","Budget line item"],
   ]},
   { label: "Demographics", metrics: [
     ["population_lower","Lower strata"],["population_middle","Middle strata"],["population_upper","Upper strata"],
-    ["pop_participants","Political participants"],["primary_pop","Primary culture pop"],
+    ["population_radicals","Radicals"],["population_loyalists","Loyalists"],
+    ["pop_participants","Political participants"],["pop_eligible_voters","Eligible voters"],
+    ["primary_pop","Primary culture pop"],["military_pol_strength","Military political strength"],
     ["workforce_salaried","Salaried workforce"],["workforce_laborer","Laborer workforce"],
+    ["workforce_subsist","Subsistence workforce"],["workforce_unemployed","Unemployed workforce"],
+    ["workforce_gov","Government workforce"],["workforce_military","Military workforce"],
+    ["population_slaves","Slaves"],["slave_sol","Slave standard of living"],
   ]},
   { label: "Military", metrics: [
     ["army_units","Army units"],["navy_units","Navy units"],["army_power","Army power"],["navy_power","Navy power"],
@@ -147,8 +159,11 @@ const METRIC_GROUPS = [
     ["formation_count","Formations"],["avg_organization","Avg organization"],
   ]},
   { label: "States", metrics: [
-    ["state_infrastructure","Infrastructure"],["state_trade_capacity","Trade capacity"],
+    ["state_infrastructure","Infrastructure"],["state_infrastructure_usage","Infrastructure usage"],
+    ["state_trade_capacity","Trade capacity"],["state_trade_capacity_usage","Trade capacity usage"],
     ["state_wage","Avg state wage"],["state_arable_land","Arable land"],
+    ["state_devastation","Avg devastation"],["state_colony_progress","Avg colony progress"],
+    ["state_land","Land"],["state_bureaucracy_cost","Bureaucracy cost"],
   ]},
   { label: "Companies", metrics: [
     ["company_count","Company count"],["company_profit","Company profit"],["company_revenue","Company revenue"],
@@ -156,10 +171,21 @@ const METRIC_GROUPS = [
   { label: "Diplomacy & Politics", metrics: [
     ["diplo_play_count","Active diplomatic plays"],["party_active_count","Active parties"],
     ["decree_count","Active decrees"],["treaty_count","Treaty articles"],
+    ["election_confidence","Electoral confidence"],
+    ["relation_tension_max","Max tension"],["relation_tension_avg","Avg tension"],
+    ["war_support_max","Max war support"],["war_support_avg","Avg war support"],
+  ]},
+  { label: "Institutions", sub: { dim:"institutions", param:"institution", label:"Institution" }, metrics: [
+    ["institution_investment","Investment"],["institution_growth","Growth"],
+  ]},
+  { label: "Battles (scatter)", metrics: [
+    ["battle_attacker_battalions","Attacker battalions"],["battle_defender_battalions","Defender battalions"],
+    ["battle_attacker_manpower","Attacker manpower"],["battle_defender_manpower","Defender manpower"],
+    ["battle_power_ratio","Initial power ratio"],
   ]},
   { label: "Population", sub: { dim:"pop_types", param:"pop_type", label:"Pop type" }, metrics: [
     ["pop_size","Pop size"],["pop_literate","Literate count"],["pop_count","Pop count"],["pop_literacy_rate","Literacy rate"],
-    ["pop_wealth","Avg wealth"],["pop_food_security","Avg food security"],
+    ["pop_wealth","Avg wealth"],["pop_food_security","Avg food security"],["pop_political_strength","Political strength"],
   ]},
   { label: "Interest Groups", sub: { dim:"ig_types", param:"ig_type", label:"IG type" }, metrics: [
     ["ig_clout","IG clout"],["ig_political_strength","IG political strength"],["ig_approval","IG approval"],["ig_in_government","IGs in government"],
@@ -167,6 +193,7 @@ const METRIC_GROUPS = [
   { label: "Buildings", sub: { dim:"building_types", param:"building_type", label:"Building type" }, metrics: [
     ["building_levels","Building levels"],["building_count","Building count"],
     ["building_profit","Building profit"],["building_staffing","Avg staffing"],
+    ["building_income_taxes","Income taxes"],["building_dividends","Dividends"],["building_goods_cost","Goods cost"],
   ]},
   { label: "Markets", sub: { dim:"goods_codes", param:"goods_type", label:"Goods id" }, metrics: [
     ["market_goods_price","World goods price"],
@@ -268,7 +295,50 @@ function streamChart(host, dates, series) {
   });
 }
 
-const RENDERERS = { line: lineChart, stacked_area: stackedAreaChart, stream: streamChart };
+// ── scatter (categorical x): one dot per (series, bucket) value ──
+function scatterChart(host, dates, series) {
+  let vmax = -Infinity, vmin = Infinity;
+  series.forEach(s => s.values.forEach(v => { if (v != null) { vmax = Math.max(vmax, v); vmin = Math.min(vmin, v); } }));
+  if (vmin > 0) vmin = 0;
+  const f = frame(host, dates, vmin, vmax); if (!f) return;
+  series.forEach((s, si) => s.values.forEach((v, i) => {
+    if (v != null) el("circle", { cx: f.x(i), cy: f.y(v), r: 3, fill: color(si), "fill-opacity": 0.75 }, f.svg);
+  }));
+}
+
+// ── raw scatter (numeric x = fractional year): one dot per data point ──
+function rawScatter(host, points) {
+  host.innerHTML = "";
+  if (!points.length) { host.innerHTML = '<div class="msg">No data for this selection.</div>'; return; }
+  const W = 980, H = 360, P = { l: 70, r: 16, t: 14, b: 34 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  points.forEach(p => {
+    if (p.y == null) return;
+    xmin = Math.min(xmin, p.x); xmax = Math.max(xmax, p.x);
+    ymin = Math.min(ymin, p.y); ymax = Math.max(ymax, p.y);
+  });
+  if (!isFinite(ymax)) { host.innerHTML = '<div class="msg">No data for this selection.</div>'; return; }
+  if (ymin > 0) ymin = 0;
+  if (ymin === ymax) { ymax += 1; ymin -= 1; }
+  if (xmin === xmax) { xmax += 1; xmin -= 1; }
+  const x = v => P.l + (W - P.l - P.r) * (v - xmin) / (xmax - xmin);
+  const y = v => H - P.b - (H - P.t - P.b) * (v - ymin) / (ymax - ymin);
+  for (let g = 0; g <= 4; g++) {
+    const v = ymin + (ymax - ymin) * g / 4, yy = y(v);
+    el("line", { class: "gridline", x1: P.l, y1: yy, x2: W - P.r, y2: yy }, svg);
+    el("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, svg).textContent = fmt(v);
+  }
+  [0, 0.5, 1].forEach(t => {
+    const v = xmin + (xmax - xmin) * t;
+    el("text", { x: x(v), y: H - 12, "text-anchor": "middle" }, svg).textContent = Math.round(v);
+  });
+  points.forEach(p => {
+    if (p.y != null) el("circle", { cx: x(p.x), cy: y(p.y), r: 3, fill: color(0), "fill-opacity": 0.6 }, svg);
+  });
+}
+
+const RENDERERS = { line: lineChart, stacked_area: stackedAreaChart, stream: streamChart, scatter: scatterChart };
 
 function showMsg(text, isError) {
   $("chart").innerHTML = `<div class="msg${isError ? " error" : ""}">${text}</div>`;
@@ -287,8 +357,15 @@ async function render() {
   showMsg("Loading…");
   const data = await api(url);
   if (data.error) { showMsg(data.error, true); return; }
-  if (!data.series || !data.series.length) { showMsg("No data for this selection."); return; }
 
+  // Raw scatter metrics (e.g. battles) return points, not aligned series.
+  if (data.scatter) {
+    rawScatter($("chart"), data.points || []);
+    $("legend").innerHTML = `<span><i style="background:${color(0)}"></i>${metric}</span>`;
+    return;
+  }
+
+  if (!data.series || !data.series.length) { showMsg("No data for this selection."); return; }
   RENDERERS[$("chartType").value]($("chart"), data.dates, data.series);
   $("legend").innerHTML = data.series.map((s, i) =>
     `<span><i style="background:${color(i)}"></i>${s.tag}</span>`).join("");
