@@ -8,6 +8,9 @@ analysis.db
 analysis.db-wal
 analysis.db-shm
 
+# Dashboard saved-views sidecar (runtime, written next to the DB)
+*.db.views.json
+
 input_saves/
 
 # Derived token table (PDX doesn't allow redistributing token mappings)

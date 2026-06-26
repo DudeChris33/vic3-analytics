@@ -1,0 +1,280 @@
+# Curated chartable metrics for the graph builder y-axis.
+# Derived from the full gamestate field dump; see curate_fields.py for the
+# keep rule. Paths use <id> for database collections and /0 for the
+# filterable sub-dimension (good / building / pop_type / culture / party).
+
+# Country — headline
+country_manager/database/<country_id>/infamy
+country_manager/database/<country_id>/gdp
+country_manager/database/<country_id>/prestige
+country_manager/database/<country_id>/literacy
+country_manager/database/<country_id>/avgsoltrend
+country_manager/database/<country_id>/supply_ship_construction_level
+country_manager/database/<country_id>/mil_salaries
+
+# Country — budget / economy
+country_manager/database/<country_id>/budget/money
+country_manager/database/<country_id>/budget/credit
+country_manager/database/<country_id>/budget/principal
+country_manager/database/<country_id>/budget/weekly_income
+country_manager/database/<country_id>/budget/weekly_expenses
+country_manager/database/<country_id>/budget/investment
+country_manager/database/<country_id>/budget/investment_pool
+country_manager/database/<country_id>/budget/base_wage
+country_manager/database/<country_id>/budget/average_productivity
+country_manager/database/<country_id>/budget/government_cash_reserves_ownership
+country_manager/database/<country_id>/budget/weekly_investment_pool_change_from_construction
+country_manager/database/<country_id>/budget/weekly_investment_pool_change_from_investment
+country_manager/database/<country_id>/budget/country_building_budget/income
+country_manager/database/<country_id>/budget/country_building_budget/expense
+country_manager/database/<country_id>/budget/country_building_budget/incomes/income_taxes
+country_manager/database/<country_id>/budget/country_building_budget/incomes/poll_taxes
+country_manager/database/<country_id>/budget/country_building_budget/incomes/dividends_taxes
+country_manager/database/<country_id>/budget/country_building_budget/incomes/government_share_dividends
+country_manager/database/<country_id>/budget/country_building_budget/incomes/tariffs
+country_manager/database/<country_id>/budget/country_building_budget/expenses/government_goods
+country_manager/database/<country_id>/budget/country_building_budget/expenses/government_wages
+country_manager/database/<country_id>/budget/country_building_budget/expenses/government_slaves
+country_manager/database/<country_id>/budget/country_building_budget/expenses/military_goods
+country_manager/database/<country_id>/budget/country_building_budget/expenses/military_wages
+country_manager/database/<country_id>/budget/country_building_budget/expenses/military_slaves
+country_manager/database/<country_id>/budget/country_building_budget/expenses/construction_goods
+country_manager/database/<country_id>/budget/country_building_budget/expenses/subsidies
+country_manager/database/<country_id>/budget/country_building_budget/expenses/subventions
+country_manager/database/<country_id>/budget/country_building_budget/expenses/government_share_losses
+
+# Country — pop statistics
+country_manager/database/<country_id>/pop_statistics/population_lower_strata
+country_manager/database/<country_id>/pop_statistics/population_middle_strata
+country_manager/database/<country_id>/pop_statistics/population_upper_strata
+country_manager/database/<country_id>/pop_statistics/population_radicals
+country_manager/database/<country_id>/pop_statistics/population_loyalists
+country_manager/database/<country_id>/pop_statistics/population_political_participants
+country_manager/database/<country_id>/pop_statistics/population_eligible_voters
+country_manager/database/<country_id>/pop_statistics/population_salaried_workforce
+country_manager/database/<country_id>/pop_statistics/population_subsisting_workforce
+country_manager/database/<country_id>/pop_statistics/population_unemployed_workforce
+country_manager/database/<country_id>/pop_statistics/population_government_workforce
+country_manager/database/<country_id>/pop_statistics/population_military_workforce
+country_manager/database/<country_id>/pop_statistics/population_laborer_workforce
+country_manager/database/<country_id>/pop_statistics/military_political_strength
+country_manager/database/<country_id>/pop_statistics/total_wealth
+country_manager/database/<country_id>/pop_statistics/primary_cultures_population
+country_manager/database/<country_id>/pop_statistics/primary_cultures_standard_of_living
+country_manager/database/<country_id>/pop_statistics/population_slaves
+country_manager/database/<country_id>/pop_statistics/population_slave_workforce
+country_manager/database/<country_id>/pop_statistics/slave_standard_of_living
+country_manager/database/<country_id>/pop_statistics/population_by_strata
+country_manager/database/<country_id>/pop_statistics/population_by_profession
+country_manager/database/<country_id>/pop_statistics/population_workforce_by_profession
+country_manager/database/<country_id>/pop_statistics/population_by_culture
+country_manager/database/<country_id>/pop_statistics/wealth_by_culture
+country_manager/database/<country_id>/pop_statistics/standard_of_living_by_culture
+country_manager/database/<country_id>/pop_statistics/trend_population
+country_manager/database/<country_id>/pop_radicals_and_loyalists_statistics/loyalists_increase
+country_manager/database/<country_id>/pop_radicals_and_loyalists_statistics/loyalists_decrease
+country_manager/database/<country_id>/pop_radicals_and_loyalists_statistics/radicals_increase
+country_manager/database/<country_id>/pop_radicals_and_loyalists_statistics/radicals_decrease
+
+# Country — rankings (world + per-country)
+country_rankings/average_prestige
+country_rankings/highest_prestige
+country_rankings/country_rankings/0/rank
+country_rankings/country_rankings/0/score
+country_rankings/country_rankings/0/prestige
+
+# State
+states/database/<state_id>/arable_land
+states/database/<state_id>/infrastructure
+states/database/<state_id>/infrastructure_usage
+states/database/<state_id>/trade_capacity
+states/database/<state_id>/trade_capacity_usage
+states/database/<state_id>/devastation
+states/database/<state_id>/colony_progress
+states/database/<state_id>/land
+states/database/<state_id>/base_pop_bureaucracy_cost
+states/database/<state_id>/last_week_pop_migration_statistics/weekly_immigration
+states/database/<state_id>/last_week_pop_migration_statistics/weekly_emigration
+states/database/<state_id>/pop_migration_statistics/weekly_immigration
+states/database/<state_id>/pop_migration_statistics/weekly_emigration
+states/database/<state_id>/state_building_budget/income
+states/database/<state_id>/state_building_budget/expense
+states/database/<state_id>/trade/goods/0/value
+states/database/<state_id>/pop_statistics/population_lower_strata
+states/database/<state_id>/pop_statistics/population_middle_strata
+states/database/<state_id>/pop_statistics/population_upper_strata
+states/database/<state_id>/pop_statistics/population_radicals
+states/database/<state_id>/pop_statistics/population_loyalists
+states/database/<state_id>/pop_statistics/population_political_participants
+states/database/<state_id>/pop_statistics/population_eligible_voters
+states/database/<state_id>/pop_statistics/population_salaried_workforce
+states/database/<state_id>/pop_statistics/population_subsisting_workforce
+states/database/<state_id>/pop_statistics/population_unemployed_workforce
+states/database/<state_id>/pop_statistics/population_government_workforce
+states/database/<state_id>/pop_statistics/population_military_workforce
+states/database/<state_id>/pop_statistics/population_laborer_workforce
+states/database/<state_id>/pop_statistics/military_political_strength
+states/database/<state_id>/pop_statistics/total_wealth
+states/database/<state_id>/pop_statistics/primary_cultures_population
+states/database/<state_id>/pop_statistics/primary_cultures_standard_of_living
+states/database/<state_id>/pop_statistics/population_slaves
+states/database/<state_id>/pop_statistics/population_slave_workforce
+states/database/<state_id>/pop_statistics/slave_standard_of_living
+states/database/<state_id>/pop_statistics/population_by_strata
+states/database/<state_id>/pop_statistics/population_by_profession
+states/database/<state_id>/pop_statistics/population_workforce_by_profession
+states/database/<state_id>/pop_statistics/population_by_culture
+states/database/<state_id>/pop_statistics/wealth_by_culture
+states/database/<state_id>/pop_statistics/standard_of_living_by_culture
+states/database/<state_id>/pop_statistics/wage
+states/database/<state_id>/state_building_budget/incomes/income_taxes
+states/database/<state_id>/state_building_budget/incomes/poll_taxes
+states/database/<state_id>/state_building_budget/incomes/dividends_taxes
+states/database/<state_id>/state_building_budget/incomes/government_share_dividends
+states/database/<state_id>/state_building_budget/incomes/tariffs
+states/database/<state_id>/state_building_budget/expenses/government_goods
+states/database/<state_id>/state_building_budget/expenses/government_wages
+states/database/<state_id>/state_building_budget/expenses/government_slaves
+states/database/<state_id>/state_building_budget/expenses/military_goods
+states/database/<state_id>/state_building_budget/expenses/military_wages
+states/database/<state_id>/state_building_budget/expenses/military_slaves
+states/database/<state_id>/state_building_budget/expenses/construction_goods
+states/database/<state_id>/state_building_budget/expenses/subsidies
+states/database/<state_id>/state_building_budget/expenses/subventions
+states/database/<state_id>/state_building_budget/expenses/government_share_losses
+
+# Building (filter by building type; roll up ViaState)
+building_manager/database/<building_id>/levels
+building_manager/database/<building_id>/staffing
+building_manager/database/<building_id>/hiring_rate
+building_manager/database/<building_id>/salary_rate
+building_manager/database/<building_id>/profit_after_reserves
+building_manager/database/<building_id>/profit_after_investments
+building_manager/database/<building_id>/income_taxes
+building_manager/database/<building_id>/government_dividends
+building_manager/database/<building_id>/cash_reserves
+building_manager/database/<building_id>/throughput
+building_manager/database/<building_id>/goods_cost
+building_manager/database/<building_id>/goods_sales
+building_manager/database/<building_id>/dividends
+building_manager/database/<building_id>/dividends_taxes
+building_manager/database/<building_id>/trade_revenue
+building_manager/database/<building_id>/tolls
+building_manager/database/<building_id>/ownership_income
+building_manager/database/<building_id>/subventions
+building_manager/database/<building_id>/tariffs
+building_manager/database/<building_id>/balance_subsidies
+building_manager/database/<building_id>/government_reinvestment
+building_manager/database/<building_id>/produced_supply
+building_manager/database/<building_id>/slave_upkeep
+building_manager/database/<building_id>/other_building_dividends
+building_manager/database/<building_id>/assets
+building_manager/database/<building_id>/input_goods_shortage
+building_manager/database/<building_id>/input_goods/goods/0/value
+building_manager/database/<building_id>/output_goods/goods/0/value
+
+# Pops (aggregate; filter by pop type / culture / religion)
+pops/database/<pop_id>/workforce
+pops/database/<pop_id>/dependents
+pops/database/<pop_id>/wealth
+pops/database/<pop_id>/num_literate
+pops/database/<pop_id>/political_strength
+pops/database/<pop_id>/job_satisfaction
+pops/database/<pop_id>/weekly_budget
+pops/database/<pop_id>/previous_quality_of_life
+pops/database/<pop_id>/loyalists_and_radicals
+pops/database/<pop_id>/food_security/value
+
+# Interest groups
+interest_groups/database/<interest_group_id>/political_strength
+interest_groups/database/<interest_group_id>/radicals_political_strength
+interest_groups/database/<interest_group_id>/loyalists_political_strength
+interest_groups/database/<interest_group_id>/clout
+interest_groups/database/<interest_group_id>/approval
+
+# Companies
+companies/database/<company_id>/prosperity
+
+# Power blocs
+power_bloc_manager/database/<power_bloc_id>/cohesion
+power_bloc_manager/database/<power_bloc_id>/mandate_progress
+
+# Political movements
+political_movement_manager/database/<political_movement_id>/radicalism
+
+# Cultures
+cultures/database/<culture_id>/current_fervor
+cultures/database/<culture_id>/casualties_from_wars
+
+# Cultural communities
+cultural_communities/database/<cultural_community_id>/acceptance_delta
+
+# Institutions (filter by institution)
+institutions/database/<institution_id>/investment
+institutions/database/<institution_id>/growth
+
+# Technology
+technology/database/<technology_id>/acquired_technologies
+
+# Diplomacy — relations
+relations/database/<relation_id>/relations
+relations/database/<relation_id>/tension
+relations/database/<relation_id>/hostility
+
+# Diplomacy — plays
+diplomatic_plays/database/<diplomatic_play_id>/escalation
+diplomatic_plays/database/<diplomatic_play_id>/country_records/0/materiel_cost_of_war
+diplomatic_plays/database/<diplomatic_play_id>/country_records/0/wage_cost_of_war
+
+# Civil wars
+civil_war/database/<civil_war_id>/progress
+civil_war/database/<civil_war_id>/conscription_rate
+
+# Elections
+election_manager/database/<election_id>/electoral_confidence
+election_manager/database/<election_id>/votes/0/raw_votes
+election_manager/database/<election_id>/votes/0/raw_num_voters
+election_manager/database/<election_id>/votes/0/momentum
+
+# Wars
+war_manager/database/<war_id>/days_since_exhaustion
+war_manager/database/<war_id>/war_participants/0/war_support
+war_manager/database/<war_id>/war_participants/0/initial_war_support
+
+# Battles (discrete events)
+battle_manager/database/<battle_id>/attacker_start_battalions
+battle_manager/database/<battle_id>/defender_start_battalions
+battle_manager/database/<battle_id>/attacker_ending_battalions
+battle_manager/database/<battle_id>/defender_ending_battalions
+battle_manager/database/<battle_id>/attacker_starting_manpower
+battle_manager/database/<battle_id>/defender_starting_manpower
+battle_manager/database/<battle_id>/attacker_ending_manpower
+battle_manager/database/<battle_id>/defender_ending_manpower
+battle_manager/database/<battle_id>/attacker_starting_morale
+battle_manager/database/<battle_id>/defender_starting_morale
+battle_manager/database/<battle_id>/initial_power_ratio
+battle_manager/database/<battle_id>/num_captured_provinces
+
+# Military formations
+military_formation_manager/database/<military_formation_id>/organization
+military_formation_manager/database/<military_formation_id>/supply
+military_formation_manager/database/<military_formation_id>/demobilization_value
+
+# Famine
+famine_manager/database/<famine_id>/num_births
+famine_manager/database/<famine_id>/num_deaths
+
+# Harvest conditions
+harvest_condition_manager/database/<harvest_condition_id>/province_sets/0/intensity
+
+# Market — goods prices (world; filter by good)
+market_manager/world_market/price_trend
+
+# World counters
+counters/num_countries
+counters/wars
+counters/markets
+counters/num_power_blocs
+counters/diplomatic_play_participants
+counters/front_provinces
+counters/harvest_conditions
