@@ -872,14 +872,16 @@ fn load(count: Option<usize>) -> Result<()> {
     let database = db::Db::open(DB_PATH)?;
     let done = database.done_manifest()?;
 
-    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(INPUT_DIR)
-        .with_context(|| format!("reading {INPUT_DIR}"))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir() && p.join("gamestate").exists())
-        .collect();
-    dirs.sort_by_key(|p| ordinal(&p.file_name().unwrap_or_default().to_string_lossy()));
-    dirs.truncate(count.unwrap_or(usize::MAX));
-    let total = dirs.len() as u64;
+    // Recursive discovery: any directory under input_saves/ that holds a
+    // `gamestate` is a save; its identity is its path relative to input_saves/
+    // (e.g. `run2/autosave_1`), so campaigns can live in sub-folders without
+    // colliding on the resume key.
+    let mut saves = discover_saves(std::path::Path::new(INPUT_DIR))
+        .with_context(|| format!("scanning {INPUT_DIR}"))?;
+    // Stable order: group by campaign sub-folder, autosaves numeric within each.
+    saves.sort_by(|a, b| save_order(&a.1).cmp(&save_order(&b.1)));
+    saves.truncate(count.unwrap_or(usize::MAX));
+    let total = saves.len() as u64;
     println!("loading {total} saves into {DB_PATH} ({} already done)\n", done.len());
 
     // Cap parser concurrency so peak memory (each thread holds a ~160 MB file)
@@ -906,7 +908,7 @@ fn load(count: Option<usize>) -> Result<()> {
         for msg in rx {
             match msg.outcome {
                 Outcome::Loaded(sd) => {
-                    database.write_save(&msg.name, &msg.hash, None, msg.size, msg.mtime, &sd)?;
+                    database.write_save(&msg.name, &msg.hash, msg.size, msg.mtime, &sd)?;
                     ok += 1;
                 }
                 Outcome::Failed(err) => {
@@ -922,10 +924,9 @@ fn load(count: Option<usize>) -> Result<()> {
 
     let t0 = Instant::now();
     pool.install(|| {
-        dirs.par_iter().for_each(|dir| {
-            let name = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let msg = process_dir(dir, &name, &resolver, &done);
-            bar.set_message(name);
+        saves.par_iter().for_each(|(dir, name)| {
+            let msg = process_dir(dir, name, &resolver, &done);
+            bar.set_message(name.clone());
             bar.inc(1);
             let _ = tx.send(msg);
         });
@@ -996,6 +997,46 @@ fn ordinal(name: &str) -> (u8, u64, String) {
         }
     }
     (1, 0, name.to_string())
+}
+
+/// Sort key for a relative save path: group by sub-folder, then order the leaf
+/// (autosave) numerically within each folder.
+fn save_order(rel: &str) -> (String, (u8, u64, String)) {
+    match rel.rsplit_once('/') {
+        Some((parent, leaf)) => (parent.to_string(), ordinal(leaf)),
+        None => (String::new(), ordinal(rel)),
+    }
+}
+
+/// Recursively find every save under `root`: a directory containing a `gamestate`
+/// file. Each is returned with its path relative to `root` (forward-slashed), which
+/// is the `source_file` resume key. A directory holding a `gamestate` is treated as
+/// a leaf (not recursed further).
+fn discover_saves(root: &std::path::Path) -> Result<Vec<(std::path::PathBuf, String)>> {
+    let mut out = Vec::new();
+    collect_saves(root, root, &mut out)?;
+    Ok(out)
+}
+
+fn collect_saves(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<(std::path::PathBuf, String)>,
+) -> Result<()> {
+    let rd = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+    for entry in rd {
+        let path = entry?.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if path.join("gamestate").exists() {
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            out.push((path, rel));
+        } else {
+            collect_saves(root, &path, out)?;
+        }
+    }
+    Ok(())
 }
 
 /// Milestone 1: stream the top level and list keys + value shapes.

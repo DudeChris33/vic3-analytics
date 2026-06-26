@@ -1,132 +1,134 @@
-Time series charts:
-	Global:
-		Note: some of these do not exist natively and will need to be derived by the sum of all countries' values
-		GDP:
-			Core:
-				- global gdp
-				- global gdp growth %
-			Variants:
-		GDP per Capita:
-			Core:
-				- global gdp per capita
-				- global gdp per capita growth %
-			Variants:
-		Literacy Rate:
-			Core:
-				- global literacy rate
-				- global literacy rate change %
-			Variants:
-				- literacy rate by culture
-				- literacy rate by religion
-				- literacy rate by pop type
-				- literacy rate by strata
-				- literacy rate by interest group support
-		Standard of Living:
-			Core:
-				- global average SoL
-				- global average SoL change %
-			Variants:
-				- average SoL by culture
-				- average SoL by religion
-				- average SoL by pop type
-				- average SoL by strata
-				- average SoL by interest group support
-		Population:
-			Core:
-				- global population
-				- global population growth %
-			Variants:
-				- population by culture
-				- population by religion
-				- population by strata
-				- population by interest group support
-				- population by political movement support
-		Technology:
-			Core:
-				- average tech count
-			Variants:
-				- highest tech count
-		Conflict:
-			Core:
-				- active wars
-				- battles
-				- casualties
-			Variants:
-				- casualties by culture
-		World Market:
-			Core:
-				- price of each type of goods
-			Variants:
-				- price diff % from base price of each type of goods
-				- num buy orders for each type of goods
-				- num sell orders for each type of goods
-	National:
-		Note: all countries on one chart by default, but should have the following filters:
-			- tag, country, country rank, rank within category (top X at any given time)
-		Note: an additional line for the global average should be an option
-		Variables:
-			Core:
-				- veil_damage
-		- infamy
-		Budget:
-			Core:
-				- expense
-				- income
-				- base wage
-				- average productivity
-				- money in treasury (include debt as negative number)
-			Variants:
-		GDP:
-			Core:
-				- national gdp
-				- national gdp growth %
-			Variants:
-		GDP per Capita:
-			Core:
-				- national gdp per capita
-				- national gdp per capita growth %
-			Variants:
-		- prestige
-		Literacy Rate:
-			Core:
-				- national literacy rate
-				- national literacy rate change %
-			Variants:
-				- literacy rate by culture
-				- literacy rate by religion
-				- literacy rate by pop type
-				- literacy rate by strata
-				- literacy rate by interest group support
-		Standard of Living:
-			Core:
-				- national average SoL
-				- national average SoL change %
-			Variants:
-				- average SoL by culture
-				- average SoL by religion
-				- average SoL by pop type
-				- average SoL by strata
-				- average SoL by interest group support
-		Population:
-			Core:
-				- national population
-				- national population growth %
-			Variants:
-				- population by strata
-				- radicalism (radical count as negative number, loyalist count as positive number, display as % of total population)
-				- population by employment status (salaried, subsisting, unemployed, government, military, laborer)
-				- population by pop type
-				- population by religion
-				- population by culture
-				- population by interest group support
-				- population by political movement support
-		- legitimacy
-		Technology:
-			Core:
-				- tech count
-			Variants:
-		Companies:
-			Core:
-				- cumulative profits of each company
-			Variants:
-				- num buildings owned by each company
+# Wanted Charts — dashboard catalog spec
+
+This file is the **single source of truth for which charts the dashboard should offer**.
+The dashboard `catalog()` must contain exactly the buildable charts below — add the ones
+listed here, remove anything not listed. All charts are **time series** (x = save date).
+
+---
+
+## How to read this file
+
+Each chart maps onto one dashboard `Metric{ scope, brk, table, expr, xform }`
+(see `src/dashboard.rs`). The vocabulary below matches that model:
+
+- **Scope**
+  - **Global** — one series aggregated across all countries (SUM or AVG, noted per metric).
+    Some globals are not stored natively and must be **derived by summing/averaging all
+    countries' values**.
+  - **National** — one series per country. By default *all* countries are charted, with
+    these filters available: **tag / country**, **country rank**, **rank-within-category
+    (top-X at any given time)**. A **global-average overlay line** is an optional toggle.
+
+- **Breakdown** (`brk`) — splits one metric into multiple series. Where a metric lists
+  "Breakdowns: …", each named dimension is a separate chart variant:
+  - **Culture**, **Religion**, **PopType**, **Strata**,
+    **InterestGroupSupport** (series per IG, by pop support fraction),
+    **PoliticalMovementSupport** (series per movement, by pop support fraction),
+    **Goods**, **EmploymentStatus** (salaried / subsisting / unemployed / government /
+    military / laborer).
+
+- **Derivation** (`xform` or post-processing) — a "% growth" / "% change" variant means the
+  period-over-period percent change of the base metric (`Xform::GrowthPct`). "per capita"
+  = metric ÷ population. "% of total" = metric ÷ total population.
+
+- **Status tag** on each chart:
+  - `[ready]` — data is in the DB; dashboard-only work.
+  - `[derived]` — computed from `[ready]` data via dashboard math (growth %, per-capita, % of total).
+  - `[extract]` — needs new/fixed extraction + a DB reload before it can be built.
+    Omit `[extract]` charts from the catalog until their data exists (no broken charts).
+
+---
+
+## 1. Global charts (one series, aggregated over all countries)
+
+### GDP
+- `[ready]`   Global GDP (SUM)
+- `[derived]` Global GDP — % growth
+
+### GDP per capita
+- `[derived]` Global GDP per capita (global GDP ÷ global population)
+- `[derived]` Global GDP per capita — % growth
+
+### Literacy rate
+- `[ready]`   Global literacy rate (AVG)
+- `[derived]` Global literacy rate — % change
+- Breakdowns: Culture, Religion, PopType, Strata, InterestGroupSupport
+
+### Standard of Living (SoL)
+- `[ready]`   Global average SoL (AVG)
+- `[derived]` Global average SoL — % change
+- Breakdowns: Culture, Religion, PopType, Strata, InterestGroupSupport
+
+### Population
+- `[ready]`   Global population (SUM)
+- `[derived]` Global population — % growth
+- Breakdowns: Culture, Religion, Strata, InterestGroupSupport, PoliticalMovementSupport
+
+### Technology
+- `[ready]`   Average tech count (AVG over countries)
+- `[ready]`   Highest tech count (MAX over countries)
+
+### Conflict
+- `[ready]`   Active wars (count of in-progress wars per snapshot)
+- `[ready]`   Battles
+- `[ready]`   Casualties
+- Breakdowns (casualties): Culture
+
+### World market  — one series per goods type unless noted
+- `[ready]`   Price of each goods type
+- `[derived]` Price — % difference from base price, per goods type
+- `[extract]` Buy orders, per goods type
+- `[extract]` Sell orders, per goods type
+
+---
+
+## 2. National charts (one series per country; filters: tag/country, rank, category-rank; optional global-average overlay)
+
+### Scalar indicators (single value per country)
+- `[ready]`   Prestige
+- `[ready]`   Infamy
+- `[ready]`   Legitimacy
+- `[extract]` veil_damage — stored as a **country variable**, not a plain key:
+  `country_manager.database.<id>.variables.data[*]` where `flag == "veil_damage"`; the
+  value is in that entry's adjacent `data {}` block (confirm its exact field by discovery
+  on the save before extracting — the discovery subcommands collapse the `data` block).
+
+### Budget
+- `[ready]`   Expense
+- `[ready]`   Income
+- `[ready]`   Base wage
+- `[ready]`   Average productivity
+- `[ready]`   Money in treasury (debt shown as a negative number)
+
+### GDP
+- `[ready]`   National GDP
+- `[derived]` National GDP — % growth
+
+### GDP per capita
+- `[derived]` National GDP per capita
+- `[derived]` National GDP per capita — % growth
+
+### Literacy rate
+- `[ready]`   National literacy rate
+- `[derived]` National literacy rate — % change
+- Breakdowns: Culture, Religion, PopType, Strata, InterestGroupSupport
+
+### Standard of Living (SoL)
+- `[ready]`   National average SoL
+- `[derived]` National average SoL — % change
+- Breakdowns: Culture, Religion, PopType, Strata, InterestGroupSupport
+
+### Population
+- `[ready]`   National population
+- `[derived]` National population — % growth
+- Breakdowns: Strata, PopType, Religion, Culture, EmploymentStatus,
+  InterestGroupSupport, PoliticalMovementSupport
+- `[derived]` Radicalism — radicals as a negative count, loyalists as a positive count,
+  displayed as **% of total population**.
+
+### Technology
+- `[ready]`   Tech count
+
+### Companies  — one series per company within the country
+- `[extract]` Cumulative profit, per company
+- `[extract]` Number of buildings owned, per company

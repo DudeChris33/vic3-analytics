@@ -6,10 +6,27 @@
 
 PRAGMA foreign_keys = ON;
 
+-- ─────────────── CAMPAIGN (playthrough) DIMENSION ───────────────
+-- One row per Victoria 3 playthrough, keyed by the save's intrinsic
+-- `playthrough_id` UUID (top-level, stable across a playthrough's autosaves and
+-- unique per playthrough). This is what lets one DB hold many campaigns and tell
+-- them apart; every snapshot carries `campaign_id`. `name` is auto-derived
+-- (mod name + per-mod counter) on first sight and is user-editable.
+CREATE TABLE IF NOT EXISTS dim_campaign (
+    campaign_id    INTEGER PRIMARY KEY,
+    playthrough_id TEXT    NOT NULL UNIQUE,        -- e.g. 'e23690aa-8614-...'
+    name           TEXT,                           -- 'Realms of Exether #1'
+    mod_name       TEXT,                           -- last/primary mod (meta_data.mods)
+    mod_version    TEXT,                           -- meta_data.version, e.g. '1.13.8'
+    mods           TEXT,                           -- full mod list, ', '-joined
+    first_ingested TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- ─────────────── TIME SPINE / FACT ANCHOR ───────────────
 CREATE TABLE IF NOT EXISTS snapshots (
     snapshot_id   INTEGER PRIMARY KEY,            -- surrogate (autosave ordinal)
-    source_file   TEXT    NOT NULL UNIQUE,        -- 'autosave_137'
+    campaign_id   INTEGER NOT NULL REFERENCES dim_campaign(campaign_id),
+    source_file   TEXT    NOT NULL,               -- path relative to input_saves/, e.g. 'run2/autosave_137'
     game_date     TEXT    NOT NULL,               -- ISO 'YYYY-MM-DD'
     game_year     INTEGER NOT NULL,               -- 1836.. for fast range filters
     save_version  TEXT,
@@ -28,9 +45,12 @@ CREATE TABLE IF NOT EXISTS snapshots (
     mega_earthquakes INTEGER,
     mega_floods      INTEGER,
     mega_eruptions   INTEGER,
-    veil_integrity   REAL
+    veil_integrity   REAL,
+    -- A save is unique within its campaign by its relative path; content_hash gives
+    -- global content dedupe across all campaigns.
+    UNIQUE(campaign_id, source_file)
 );
-CREATE INDEX IF NOT EXISTS ix_snapshots_year ON snapshots(game_year);
+CREATE INDEX IF NOT EXISTS ix_snapshots_year ON snapshots(campaign_id, game_year);
 
 -- ─────────────── DIMENSIONS (slowly/never changing) ───────────────
 CREATE TABLE IF NOT EXISTS dim_country (
@@ -51,6 +71,12 @@ CREATE TABLE IF NOT EXISTS dim_state (
 CREATE TABLE IF NOT EXISTS dim_goods (
     goods_id INTEGER PRIMARY KEY,
     code     TEXT NOT NULL UNIQUE
+);
+-- Culture id -> name (from cultures.database[*].type); labels fact_pop.culture_id
+-- for by-culture roll-ups.
+CREATE TABLE IF NOT EXISTS dim_culture (
+    culture_id INTEGER PRIMARY KEY,
+    code       TEXT NOT NULL                 -- culture name, e.g. 'dumonian'
 );
 
 -- ─────────────── FACTS (time-series; one row per entity per snapshot) ───────────────

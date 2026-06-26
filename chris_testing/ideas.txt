@@ -1,0 +1,26 @@
+Veil Damage
+Great Powers
+
+Scope		| Metric					| Filter
+Global		| Total Population			| All
+National	| Avg Literacy Rate			| Pop Type
+			| Avg Qualifications		| Strata
+			| Avg Wealth				| Interest Group
+			| Avg Standard of Living	| Political Movement
+			| % Loyalists and Radicals	| Culture
+			| Avg Political Strength	| Religion
+			| Avg Food Security			| 
+
+Global num countries with each governance principles law
+Infamy within global by country
+Sum weekly expenses within global by country
+Sum weekly income within global by country
+Piracy income within global by country (it's one of the values within country_manager/database/<country_id>/budget/weekly_income but I don't know which)
+Sum weekly expenses within country by source
+Sum weekly income within country by source
+Expenses within country/government goods by building
+Weekly expenses within country/government goods by building
+
+Indices:
+weekly_expenses = { 1900 0 government_goods government_wages 0 0 military_wages 0 subsidies 0 27317.09581 0 0 0 0 0 0 0 0 198 0 0 }
+weekly_income = { 0 income_taxes 0 4852.86256 dividends_taxes 0 0 0 10225.10998 0 government_share_dividends 0 0 0 0 0 }

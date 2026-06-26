@@ -3,86 +3,129 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Victoria 3 Graph Builder</title>
+<title>Victoria 3 Explorer</title>
 <style>
   :root {
     --bg: #0f1419; --panel: #1a212b; --panel2: #222c38; --line: #2c3a4a;
-    --text: #e6edf3; --muted: #8b98a8; --accent: #4cc2ff;
+    --text: #e6edf3; --muted: #8b98a8; --accent: #4cc2ff; --danger: #ff8c6b;
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--text);
-    font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  }
-  header { padding: 20px 28px; border-bottom: 1px solid var(--line); }
-  h1 { margin: 0; font-size: 20px; font-weight: 600; }
-  h1 span { color: var(--muted); font-weight: 400; font-size: 14px; margin-left: 10px; }
-  .stats { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 14px; }
-  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; }
-  .stat b { display: block; font-size: 18px; }
-  .stat small { color: var(--muted); }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { padding: 14px 24px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 16px; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  h1 span { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 8px; }
+  .grow { flex: 1; }
 
-  main { padding: 24px 28px; display: grid; gap: 22px; grid-template-columns: 220px 1fr; align-items: start; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
-  .panel h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+  main { padding: 18px 24px; display: grid; gap: 18px;
+         grid-template-columns: 250px minmax(0,1fr) 270px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .panel h2 { margin: 0; padding: 13px 16px 9px; font-size: 12px; font-weight: 600;
+              text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 
-  .controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; margin-bottom: 16px; }
+  /* ── left: metric catalog ── */
+  #search { width: 100%; background: var(--panel2); color: var(--text);
+            border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; font-size: 13px; }
+  .searchwrap { padding: 0 16px 10px; }
+  #catalog { max-height: 72vh; overflow-y: auto; padding: 0 8px 10px; }
+  .grphdr { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+            padding: 10px 8px 4px; position: sticky; top: 0; background: var(--panel); }
+  .mrow { padding: 5px 9px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .mrow:hover { background: var(--panel2); }
+  .mrow.active { background: var(--accent); color: #06121c; font-weight: 600; }
+  .nohits { color: var(--muted); padding: 10px; font-size: 13px; }
+
+  /* ── center: chart ── */
+  .toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px;
+             padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .ctl { display: flex; flex-direction: column; gap: 4px; }
   .ctl label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   select { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
-           border-radius: 6px; padding: 6px 9px; font-size: 13px; min-width: 130px; }
-  button { background: var(--accent); color: #06121c; border: none; border-radius: 6px;
-           padding: 7px 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
-  button:hover { filter: brightness(1.08); }
+           border-radius: 6px; padding: 6px 9px; font-size: 13px; min-width: 120px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { background: var(--panel2); color: var(--text); border: none; padding: 6px 13px;
+                font-size: 13px; cursor: pointer; border-left: 1px solid var(--line); }
+  .seg button:first-child { border-left: none; }
+  .seg button.on { background: var(--accent); color: #06121c; font-weight: 600; }
+  .seg button:disabled { opacity: .38; cursor: not-allowed; }
 
-  .picker { max-height: 520px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
-  .picker label { display: flex; align-items: center; gap: 7px; font-size: 13px; padding: 2px 4px;
-                  border-radius: 5px; cursor: pointer; user-select: none; }
-  .picker label:hover { background: var(--panel2); }
-  .picker input { margin: 0; }
-  .picker .grouphdr { font-size: 11px; color: var(--muted); text-transform: uppercase;
-                      letter-spacing: .04em; margin: 8px 2px 2px; }
-
+  .chartbox { padding: 16px; }
+  #chartWrap { position: relative; }
   svg { width: 100%; height: auto; display: block; }
-  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; font-size: 12px; color: var(--muted); }
-  .legend span { display: inline-flex; align-items: center; gap: 5px; }
-  .legend i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
-  .msg { color: var(--muted); padding: 40px 10px; text-align: center; }
-  .msg.error { color: #ff8c6b; }
   text { fill: var(--muted); font-size: 11px; }
   .gridline { stroke: var(--line); stroke-width: 1; }
-  @media (max-width: 820px) { main { grid-template-columns: 1fr; } .picker { max-height: 220px; } }
+  .crosshair { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+  .tip { position: absolute; pointer-events: none; background: #0b1118ee; border: 1px solid var(--line);
+         border-radius: 7px; padding: 8px 10px; font-size: 12px; min-width: 120px; display: none;
+         box-shadow: 0 4px 16px #0008; z-index: 5; }
+  .tip b { display: block; margin-bottom: 4px; color: var(--text); }
+  .tip .row { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); }
+  .tip .row i { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+  .tip .row span { margin-left: auto; color: var(--text); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 16px 16px; font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none;
+                 color: var(--text); }
+  .legend span.off { color: var(--muted); text-decoration: line-through; opacity: .6; }
+  .legend i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+  .msg { color: var(--muted); padding: 46px 10px; text-align: center; }
+  .msg.error { color: var(--danger); }
+
+  /* ── right: series + saved views ── */
+  .memhdr { display: flex; justify-content: space-between; align-items: baseline; padding: 0 16px 8px; }
+  .memhdr a { color: var(--accent); font-size: 12px; cursor: pointer; }
+  .members { max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+             padding: 0 12px 12px; }
+  .members label { display: flex; align-items: center; gap: 7px; font-size: 13px; padding: 2px 4px;
+                   border-radius: 5px; cursor: pointer; user-select: none; }
+  .members label:hover { background: var(--panel2); }
+  .members input { margin: 0; }
+
+  .savebar { display: flex; gap: 6px; padding: 0 16px 10px; }
+  .savebar input { flex: 1; min-width: 0; background: var(--panel2); color: var(--text);
+                   border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 13px; }
+  .savebar button { background: var(--accent); color: #06121c; border: none; border-radius: 6px;
+                    padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  #views { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 3px; }
+  .view { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; font-size: 13px; }
+  .view:hover { background: var(--panel2); }
+  .view .name { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .view .del { color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; }
+  .view .del:hover { color: var(--danger); }
+  .views-empty { color: var(--muted); font-size: 12px; padding: 4px 12px 10px; }
+
+  @media (max-width: 1080px) { main { grid-template-columns: 1fr; } #catalog, .members { max-height: 260px; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Victoria 3 Graph Builder <span id="range"></span></h1>
-  <div class="stats" id="stats"></div>
+  <h1>Victoria 3 Explorer <span id="sub"></span></h1>
+  <div class="grow"></div>
+  <div class="ctl"><label>Campaign</label><select id="campaign"></select></div>
 </header>
+
 <main>
+  <!-- LEFT: metric catalog -->
   <section class="panel">
-    <h2>Countries</h2>
-    <div class="picker" id="picker"></div>
+    <h2>Metrics</h2>
+    <div class="searchwrap"><input id="search" placeholder="Filter metrics…" autocomplete="off"></div>
+    <div id="catalog"></div>
   </section>
 
+  <!-- CENTER: chart -->
   <section class="panel">
-    <div class="controls">
+    <div class="toolbar">
       <div class="ctl">
-        <label>Chart type</label>
-        <select id="chartType">
-          <option value="line">Line</option>
-          <option value="stacked_area">Stacked area</option>
-          <option value="stream">Stream</option>
-          <option value="scatter">Scatter</option>
-        </select>
+        <label>Chart</label>
+        <div class="seg" id="chartType">
+          <button data-t="line" class="on">Line</button>
+          <button data-t="stacked">Stacked</button>
+          <button data-t="bar">Bar</button>
+        </div>
       </div>
-      <div class="ctl">
-        <label>Y-axis</label>
-        <select id="metric"></select>
-      </div>
-      <div class="ctl" id="subCtl" style="display:none">
-        <label id="subLabel">Filter</label>
-        <select id="subFilter"></select>
+      <div class="ctl" id="countryCtl" style="display:none">
+        <label>Country</label><select id="country"></select>
       </div>
       <div class="ctl">
         <label>Frequency</label>
@@ -92,13 +135,26 @@
           <option value="5yearly">5-Yearly</option>
         </select>
       </div>
-      <div class="ctl">
-        <label>&nbsp;</label>
-        <button id="render">Render</button>
+    </div>
+    <div class="chartbox">
+      <div id="chartWrap">
+        <div id="chart"><div class="msg">Pick a metric.</div></div>
+        <div class="tip" id="tip"></div>
       </div>
     </div>
-    <div id="chart"><div class="msg">Pick a metric and countries, then Render.</div></div>
     <div class="legend" id="legend"></div>
+  </section>
+
+  <!-- RIGHT: series + saved views -->
+  <section class="panel">
+    <div class="memhdr"><h2 id="memTitle" style="padding:13px 0 0">Series</h2><a id="memToggle">all / none</a></div>
+    <div class="members" id="members"></div>
+    <h2>Saved views</h2>
+    <div class="savebar">
+      <input id="viewName" placeholder="Name this view…" autocomplete="off">
+      <button id="saveView">Save</button>
+    </div>
+    <div id="views"></div>
   </section>
 </main>
 
@@ -107,6 +163,10 @@ const COLORS = ["#4cc2ff","#ff8c6b","#9ae66e","#ffd866","#c39bff","#6bd3c2",
                "#ff6b9d","#7aa2ff","#e0a87a","#9be0d8","#d68bff","#a0e86e"];
 const color = i => COLORS[i % COLORS.length];
 const $ = id => document.getElementById(id);
+const SVGNS = "http://www.w3.org/2000/svg";
+const DEFAULT_MEMBERS = 8;
+const CHART_TYPES = ["line", "stacked", "bar"];
+
 const fmt = n => {
   if (n == null) return "–";
   const a = Math.abs(n);
@@ -115,7 +175,6 @@ const fmt = n => {
   if (a >= 1e3) return (n/1e3).toFixed(1)+"k";
   return (Math.round(n*100)/100).toString();
 };
-const SVGNS = "http://www.w3.org/2000/svg";
 function el(name, attrs, parent) {
   const e = document.createElementNS(SVGNS, name);
   for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -123,301 +182,404 @@ function el(name, attrs, parent) {
   return e;
 }
 async function api(path) { return (await fetch(path)).json(); }
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
-// Y-axis metric groups. `sub` declares which /api/filters dimension feeds the
-// conditional sub-dropdown (and the query param name sent to /api/chart).
-const METRIC_GROUPS = [
-  { label: "Country", metrics: [
-    ["gdp","GDP"],["population","Population"],["literacy","Literacy"],
-    ["prestige","Prestige"],["gold_reserves","Gold reserves"],["avg_sol","Standard of living"],
-    ["state_count","State count"],["industry_ratio","Industry ratio"],["mil_strength","Military strength index"],
-    ["infamy","Infamy"],["merchant_marine_shortage","Merchant marine shortage"],
-  ]},
-  { label: "Budget & Economy", metrics: [
-    ["weekly_income","Weekly income"],["weekly_expenses","Weekly expenses"],["base_wage","Base wage"],
-    ["avg_productivity","Avg productivity"],["credit","Credit"],["total_wealth","Total pop wealth"],
-    ["building_income","Building-sector income"],["building_expense","Building-sector expense"],
-    ["gov_cash_reserves","Govt cash reserves (ratio)"],
-    ["tech_count","Technologies researched"],["ranking_score","Ranking score"],["ranking_prestige","Ranking prestige"],
-  ]},
-  { label: "Budget line items", sub: { dim:"budget_lines", param:"line_item", label:"Line item" }, metrics: [
-    ["budget_line","Budget line item"],
-  ]},
-  { label: "Demographics", metrics: [
-    ["population_lower","Lower strata"],["population_middle","Middle strata"],["population_upper","Upper strata"],
-    ["population_radicals","Radicals"],["population_loyalists","Loyalists"],
-    ["pop_participants","Political participants"],["pop_eligible_voters","Eligible voters"],
-    ["primary_pop","Primary culture pop"],["military_pol_strength","Military political strength"],
-    ["workforce_salaried","Salaried workforce"],["workforce_laborer","Laborer workforce"],
-    ["workforce_subsist","Subsistence workforce"],["workforce_unemployed","Unemployed workforce"],
-    ["workforce_gov","Government workforce"],["workforce_military","Military workforce"],
-    ["population_slaves","Slaves"],["slave_sol","Slave standard of living"],
-  ]},
-  { label: "Military", metrics: [
-    ["army_units","Army units"],["navy_units","Navy units"],["army_power","Army power"],["navy_power","Navy power"],
-    ["total_manpower","Total manpower"],["avg_veterancy","Avg veterancy"],
-    ["formation_count","Formations"],["avg_organization","Avg organization"],
-  ]},
-  { label: "States", metrics: [
-    ["state_infrastructure","Infrastructure"],["state_infrastructure_usage","Infrastructure usage"],
-    ["state_trade_capacity","Trade capacity"],["state_trade_capacity_usage","Trade capacity usage"],
-    ["state_wage","Avg state wage"],["state_arable_land","Arable land"],
-    ["state_devastation","Avg devastation"],["state_colony_progress","Avg colony progress"],
-    ["state_land","Land"],["state_bureaucracy_cost","Bureaucracy cost"],
-  ]},
-  { label: "Companies", metrics: [
-    ["company_count","Company count"],["company_profit","Company profit"],["company_revenue","Company revenue"],
-  ]},
-  { label: "Diplomacy & Politics", metrics: [
-    ["diplo_play_count","Active diplomatic plays"],["party_active_count","Active parties"],
-    ["decree_count","Active decrees"],["treaty_count","Treaty articles"],
-    ["election_confidence","Electoral confidence"],
-    ["relation_tension_max","Max tension"],["relation_tension_avg","Avg tension"],
-    ["war_support_max","Max war support"],["war_support_avg","Avg war support"],
-  ]},
-  { label: "Institutions", sub: { dim:"institutions", param:"institution", label:"Institution" }, metrics: [
-    ["institution_investment","Investment"],["institution_growth","Growth"],
-  ]},
-  { label: "Battles (scatter)", metrics: [
-    ["battle_attacker_battalions","Attacker battalions"],["battle_defender_battalions","Defender battalions"],
-    ["battle_attacker_manpower","Attacker manpower"],["battle_defender_manpower","Defender manpower"],
-    ["battle_power_ratio","Initial power ratio"],
-  ]},
-  { label: "Population", sub: { dim:"pop_types", param:"pop_type", label:"Pop type" }, metrics: [
-    ["pop_size","Pop size"],["pop_literate","Literate count"],["pop_count","Pop count"],["pop_literacy_rate","Literacy rate"],
-    ["pop_wealth","Avg wealth"],["pop_food_security","Avg food security"],["pop_political_strength","Political strength"],
-  ]},
-  { label: "Interest Groups", sub: { dim:"ig_types", param:"ig_type", label:"IG type" }, metrics: [
-    ["ig_clout","IG clout"],["ig_political_strength","IG political strength"],["ig_approval","IG approval"],["ig_in_government","IGs in government"],
-  ]},
-  { label: "Buildings", sub: { dim:"building_types", param:"building_type", label:"Building type" }, metrics: [
-    ["building_levels","Building levels"],["building_count","Building count"],
-    ["building_profit","Building profit"],["building_staffing","Avg staffing"],
-    ["building_income_taxes","Income taxes"],["building_dividends","Dividends"],["building_goods_cost","Goods cost"],
-  ]},
-  { label: "Markets", sub: { dim:"goods_codes", param:"goods_type", label:"Goods id" }, metrics: [
-    ["market_goods_price","World goods price"],
-  ]},
-  { label: "Straits", sub: { dim:"strait_names", param:"strait_name", label:"Strait" }, metrics: [
-    ["strait_first_toll","Toll rate (side 1)"],["strait_second_toll","Toll rate (side 2)"],
-  ]},
-  { label: "Cultures (Religion)", sub: { dim:"culture_names", param:"culture_name", label:"Culture" }, metrics: [
-    ["culture_fervor","Fervor"],["culture_casualties","War casualties"],
-  ]},
-  { label: "Global (world)", metrics: [
-    ["global_num_countries","Country count"],["global_wars","Cumulative wars"],["global_power_blocs","Power blocs"],
-    ["global_avg_prestige","Avg prestige"],["global_highest_prestige","Highest prestige"],
-  ]},
-];
-// metric value -> its group's `sub` descriptor (or undefined)
-const METRIC_SUB = {};
-METRIC_GROUPS.forEach(g => g.metrics.forEach(([v]) => { if (g.sub) METRIC_SUB[v] = g.sub; }));
+// ── state ──
+let metrics = {};           // id -> descriptor from /api/metrics
+let groups = [];            // [{label, items:[descriptor]}] preserving catalog order
+let memberLabel = {};       // key -> friendly label
+let curMetricId = null;
+let chartType = "line";
+let hidden = new Set();      // legend-toggled-off series keys
+let lastData = null;         // last /api/chart payload, for hover + redraw on toggle
+let suppress = false;        // true while applying state programmatically
 
-let filters = {}, selected = new Set();
+const curMetric = () => metrics[curMetricId];
 
-// ── chart framing: axes, gridlines, x/y scales ──
-function frame(host, dates, vmin, vmax) {
+// ───────────────────────────── catalog (left) ─────────────────────────────
+function renderCatalog() {
+  const q = $("search").value.trim().toLowerCase();
+  const host = $("catalog");
   host.innerHTML = "";
-  const W = 980, H = 360, P = { l: 70, r: 16, t: 14, b: 34 };
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
-  if (!isFinite(vmax) || !isFinite(vmin)) {
-    host.innerHTML = '<div class="msg">no data</div>';
-    return null;
+  let hits = 0;
+  groups.forEach(g => {
+    const items = g.items.filter(m =>
+      !q || m.label.toLowerCase().includes(q) || g.label.toLowerCase().includes(q));
+    if (!items.length) return;
+    const h = document.createElement("div");
+    h.className = "grphdr"; h.textContent = g.label; host.appendChild(h);
+    items.forEach(m => {
+      hits++;
+      const row = document.createElement("div");
+      row.className = "mrow" + (m.id === curMetricId ? " active" : "");
+      row.textContent = m.label;
+      row.dataset.id = m.id;
+      row.onclick = () => selectMetric(m.id);
+      host.appendChild(row);
+    });
+  });
+  if (!hits) host.innerHTML = '<div class="nohits">No metrics match.</div>';
+}
+function highlightCatalog() {
+  [...$("catalog").querySelectorAll(".mrow")].forEach(r =>
+    r.classList.toggle("active", r.dataset.id === curMetricId));
+}
+
+async function selectMetric(id) {
+  curMetricId = id;
+  highlightCatalog();
+  await loadMembers();
+  syncChartTypes();
+  render();
+}
+
+// ───────────────────────────── series (right) ─────────────────────────────
+function selectedMembers() {
+  return [...$("members").querySelectorAll("input:checked")].map(i => i.value);
+}
+// Fill the series multi-select for the current metric. Source depends on the
+// metric: a single Global line (no picker), inline columns, or /api/members.
+async function loadMembers() {
+  const m = curMetric();
+  $("countryCtl").style.display = m.needs_country ? "" : "none";
+  if (m.needs_country && !$("country").options.length) await loadCountries();
+
+  if (m.src === "single") {
+    $("memTitle").textContent = "Series";
+    memberLabel = { Global: "World" };
+    $("members").innerHTML = '<div class="views-empty">World total — no series to pick.</div>';
+    return;
   }
-  if (vmin === vmax) { vmax += 1; vmin -= 1; }
+  let members = m.src === "cols" ? m.members
+    : (await api(`/api/members?src=${m.src}&campaign=${$("campaign").value}`)).members || [];
+  memberLabel = {};
+  members.forEach(x => memberLabel[x.key] = x.label);
+  $("memTitle").textContent = ({ country: "Countries", pop_type: "Pop types", religion: "Religions",
+    goods: "Goods", culture_name: "Cultures", cols: "Series" }[m.src]) || "Series";
+  const pre = m.src === "cols" ? members.length : DEFAULT_MEMBERS;
+  $("members").innerHTML = members.length
+    ? members.map((x, i) =>
+        `<label><input type="checkbox" value="${x.key}" ${i < pre ? "checked" : ""}>${x.label}</label>`).join("")
+    : '<div class="views-empty">No members.</div>';
+}
+async function loadCountries() {
+  const list = (await api(`/api/members?src=country&campaign=${$("campaign").value}`)).members || [];
+  $("country").innerHTML = list.map(c => `<option value="${c.key}">${c.label}</option>`).join("");
+}
+
+// ─────────────────────────── chart-type segmented ──────────────────────────
+function syncChartTypes() {
+  const ok = !!curMetric() && curMetric().stackable;
+  if (!ok && chartType !== "line") chartType = "line";
+  [...$("chartType").children].forEach(b => {
+    const t = b.dataset.t;
+    const dis = (t !== "line") && !ok;
+    b.disabled = dis;
+    b.title = dis ? "Only additive metrics can be stacked or barred" : "";
+    b.classList.toggle("on", t === chartType);
+  });
+}
+
+// ──────────────────────────────── rendering ────────────────────────────────
+function showMsg(text, isError) {
+  $("chart").innerHTML = `<div class="msg${isError ? " error" : ""}">${text}</div>`;
+  $("legend").innerHTML = ""; $("tip").style.display = "none"; lastData = null;
+}
+function visibleSeries() {
+  if (!lastData) return [];
+  // keep original index (for stable colors) while filtering hidden ones
+  return lastData.series.map((s, i) => ({ s, i })).filter(o => !hidden.has(o.s.key));
+}
+
+async function render() {
+  if (suppress) return;
+  const m = curMetric();
+  if (!m) return;
+  writeHash();
+  const members = m.src === "single" ? [] : selectedMembers();
+  if (m.src !== "single" && !members.length) { showMsg("Select at least one series."); return; }
+  if (m.needs_country && !$("country").value) { showMsg("Select a country."); return; }
+
+  let url = `/api/chart?metric=${encodeURIComponent(m.id)}`
+    + `&members=${members.map(encodeURIComponent).join(",")}`
+    + `&freq=${$("freq").value}&campaign=${$("campaign").value}`;
+  if (m.needs_country) url += `&country=${encodeURIComponent($("country").value)}`;
+
+  showMsg("Loading…");
+  const data = await api(url);
+  if (data.error) { showMsg(data.error, true); return; }
+  if (!data.series || !data.series.length) { showMsg("No data for this selection."); return; }
+  lastData = data;
+  hidden = new Set([...hidden].filter(k => data.series.some(s => s.key === k)));
+  draw();
+}
+
+function draw() {
+  if (!lastData) return;
+  const host = $("chart"); host.innerHTML = "";
+  const vis = visibleSeries();
+  if (!vis.length) { host.innerHTML = '<div class="msg">All series hidden.</div>'; drawLegend(); return; }
+  const dates = lastData.dates;
+  const W = 980, H = 380, P = { l: 70, r: 16, t: 14, b: 34 };
   const n = dates.length;
-  const x = i => P.l + (W - P.l - P.r) * (n <= 1 ? 0 : i / (n - 1));
+
+  // y-domain depends on chart type
+  let vmin = Infinity, vmax = -Infinity;
+  if (chartType === "stacked") {
+    vmin = 0;
+    for (let i = 0; i < n; i++) {
+      let sum = 0;
+      vis.forEach(o => { const v = o.s.values[i]; if (v != null) sum += v; });
+      vmax = Math.max(vmax, sum);
+    }
+  } else {
+    vis.forEach(o => o.s.values.forEach(v => { if (v != null) { vmax = Math.max(vmax, v); vmin = Math.min(vmin, v); } }));
+    if (vmin > 0) vmin = 0;
+    if (chartType === "bar" && vmin > 0) vmin = 0;
+  }
+  if (!isFinite(vmax) || !isFinite(vmin)) { host.innerHTML = '<div class="msg">No data.</div>'; drawLegend(); return; }
+  if (vmin === vmax) { vmax += 1; vmin -= 1; }
+
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
+  const plotW = W - P.l - P.r;
+  const xLine = i => P.l + plotW * (n <= 1 ? 0 : i / (n - 1));
+  const slotW = plotW / Math.max(n, 1);
+  const xSlot = i => P.l + slotW * (i + 0.5);
   const y = v => H - P.b - (H - P.t - P.b) * (v - vmin) / (vmax - vmin || 1);
+
+  // gridlines + y labels
   for (let g = 0; g <= 4; g++) {
     const v = vmin + (vmax - vmin) * g / 4, yy = y(v);
     el("line", { class: "gridline", x1: P.l, y1: yy, x2: W - P.r, y2: yy }, svg);
     el("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, svg).textContent = fmt(v);
   }
-  [0, Math.floor((n - 1) / 2), n - 1].forEach(i => {
-    if (dates[i] != null) el("text", { x: x(i), y: H - 12, "text-anchor": "middle" }, svg).textContent = dates[i];
-  });
-  return { svg, x, y };
+  // x labels (thinned to ~7)
+  const step = Math.max(1, Math.ceil(n / 7));
+  const xAt = chartType === "bar" ? xSlot : xLine;
+  for (let i = 0; i < n; i += step) {
+    if (dates[i] != null) el("text", { x: xAt(i), y: H - 12, "text-anchor": "middle" }, svg).textContent = dates[i];
+  }
+
+  if (chartType === "line") drawLines(svg, vis, xLine, y);
+  else if (chartType === "stacked") drawStacked(svg, vis, n, xLine, y);
+  else drawBars(svg, vis, n, P, slotW, y, vmin);
+
+  attachHover(svg, { W, H, P, n, dates, vis, xAt, y, vmin, slotW });
+  drawLegend();
 }
 
-// ── line chart: one polyline per series, nulls break the line ──
-function lineChart(host, dates, series) {
-  let vmax = -Infinity, vmin = Infinity;
-  series.forEach(s => s.values.forEach(v => { if (v != null) { vmax = Math.max(vmax, v); vmin = Math.min(vmin, v); } }));
-  if (vmin > 0) vmin = 0;
-  const f = frame(host, dates, vmin, vmax); if (!f) return;
-  series.forEach((s, si) => {
+function drawLines(svg, vis, x, y) {
+  vis.forEach(o => {
     let d = "", started = false;
-    s.values.forEach((v, i) => {
-      if (v == null) return;
-      d += (started ? " L" : "M") + f.x(i) + "," + f.y(v); started = true;
+    o.s.values.forEach((v, i) => {
+      if (v == null) { started = false; return; }
+      d += (started ? " L" : " M") + x(i) + "," + y(v); started = true;
     });
-    el("path", { d, fill: "none", stroke: color(si), "stroke-width": 2 }, f.svg);
+    el("path", { d: d.trim(), fill: "none", stroke: color(o.i), "stroke-width": 2 }, svg);
   });
 }
-
-// Stack helper: returns filled (null->0) value matrix + per-bucket totals.
-function stackData(dates, series) {
-  const vals = series.map(s => s.values.map(v => v == null ? 0 : v));
-  const total = dates.map((_, t) => vals.reduce((a, row) => a + row[t], 0));
-  return { vals, total };
-}
-function band(svg, x, y, dates, base, top, c) {
-  let d = "";
-  for (let t = 0; t < dates.length; t++) d += (t === 0 ? "M" : "L") + x(t) + "," + y(top[t]);
-  for (let t = dates.length - 1; t >= 0; t--) d += " L" + x(t) + "," + y(base[t]);
-  d += " Z";
-  el("path", { d, fill: c, "fill-opacity": 0.85, stroke: "none" }, svg);
-}
-
-// ── stacked area: bands stack bottom-up from zero ──
-function stackedAreaChart(host, dates, series) {
-  const { vals, total } = stackData(dates, series);
-  const vmax = Math.max(0, ...total);
-  const f = frame(host, dates, 0, vmax); if (!f) return;
-  const base = dates.map(() => 0);
-  series.forEach((s, si) => {
-    const top = base.map((b, t) => b + vals[si][t]);
-    band(f.svg, f.x, f.y, dates, base, top, color(si));
-    for (let t = 0; t < dates.length; t++) base[t] = top[t];
+function drawStacked(svg, vis, n, x, y) {
+  const base = new Array(n).fill(0);
+  vis.forEach(o => {
+    const top = base.map((b, i) => b + (o.s.values[i] != null ? o.s.values[i] : 0));
+    let d = "M" + x(0) + "," + y(top[0]);
+    for (let i = 1; i < n; i++) d += " L" + x(i) + "," + y(top[i]);
+    for (let i = n - 1; i >= 0; i--) d += " L" + x(i) + "," + y(base[i]);
+    d += " Z";
+    el("path", { d, fill: color(o.i), "fill-opacity": .72, stroke: color(o.i), "stroke-width": 1 }, svg);
+    for (let i = 0; i < n; i++) base[i] = top[i];
   });
 }
-
-// ── stream: Wiggle baseline centers the stack on the horizontal axis ──
-function streamChart(host, dates, series) {
-  const { vals, total } = stackData(dates, series);
-  const vmax = Math.max(0, ...total);
-  const f = frame(host, dates, -vmax / 2, vmax / 2); if (!f) return;
-  const base = total.map(t => -0.5 * t);          // baseline[t] = -0.5 * sum
-  series.forEach((s, si) => {
-    const top = base.map((b, t) => b + vals[si][t]);
-    band(f.svg, f.x, f.y, dates, base, top, color(si));
-    for (let t = 0; t < dates.length; t++) base[t] = top[t];
-  });
-}
-
-// ── scatter (categorical x): one dot per (series, bucket) value ──
-function scatterChart(host, dates, series) {
-  let vmax = -Infinity, vmin = Infinity;
-  series.forEach(s => s.values.forEach(v => { if (v != null) { vmax = Math.max(vmax, v); vmin = Math.min(vmin, v); } }));
-  if (vmin > 0) vmin = 0;
-  const f = frame(host, dates, vmin, vmax); if (!f) return;
-  series.forEach((s, si) => s.values.forEach((v, i) => {
-    if (v != null) el("circle", { cx: f.x(i), cy: f.y(v), r: 3, fill: color(si), "fill-opacity": 0.75 }, f.svg);
-  }));
-}
-
-// ── raw scatter (numeric x = fractional year): one dot per data point ──
-function rawScatter(host, points) {
-  host.innerHTML = "";
-  if (!points.length) { host.innerHTML = '<div class="msg">No data for this selection.</div>'; return; }
-  const W = 980, H = 360, P = { l: 70, r: 16, t: 14, b: 34 };
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}` }, host);
-  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
-  points.forEach(p => {
-    if (p.y == null) return;
-    xmin = Math.min(xmin, p.x); xmax = Math.max(xmax, p.x);
-    ymin = Math.min(ymin, p.y); ymax = Math.max(ymax, p.y);
-  });
-  if (!isFinite(ymax)) { host.innerHTML = '<div class="msg">No data for this selection.</div>'; return; }
-  if (ymin > 0) ymin = 0;
-  if (ymin === ymax) { ymax += 1; ymin -= 1; }
-  if (xmin === xmax) { xmax += 1; xmin -= 1; }
-  const x = v => P.l + (W - P.l - P.r) * (v - xmin) / (xmax - xmin);
-  const y = v => H - P.b - (H - P.t - P.b) * (v - ymin) / (ymax - ymin);
-  for (let g = 0; g <= 4; g++) {
-    const v = ymin + (ymax - ymin) * g / 4, yy = y(v);
-    el("line", { class: "gridline", x1: P.l, y1: yy, x2: W - P.r, y2: yy }, svg);
-    el("text", { x: P.l - 8, y: yy + 4, "text-anchor": "end" }, svg).textContent = fmt(v);
+function drawBars(svg, vis, n, P, slotW, y, vmin) {
+  const m = vis.length;
+  const groupW = slotW * 0.8;
+  const barW = groupW / m;
+  const y0 = y(Math.max(0, vmin));
+  for (let i = 0; i < n; i++) {
+    const x0 = P.l + slotW * i + (slotW - groupW) / 2;
+    vis.forEach((o, k) => {
+      const v = o.s.values[i];
+      if (v == null) return;
+      const yy = y(v), h = Math.abs(yy - y0);
+      el("rect", { x: x0 + k * barW, y: Math.min(yy, y0), width: Math.max(barW - 1, 1), height: h,
+                   fill: color(o.i) }, svg);
+    });
   }
-  [0, 0.5, 1].forEach(t => {
-    const v = xmin + (xmax - xmin) * t;
-    el("text", { x: x(v), y: H - 12, "text-anchor": "middle" }, svg).textContent = Math.round(v);
+}
+
+// crosshair + tooltip
+function attachHover(svg, ctx) {
+  const { W, H, P, n, dates, vis, xAt, y } = ctx;
+  const cross = el("line", { class: "crosshair", x1: 0, y1: P.t, x2: 0, y2: H - P.b,
+                             style: "display:none" }, svg);
+  const dots = vis.map(o => el("circle", { r: 3.5, fill: color(o.i), stroke: "#0f1419", "stroke-width": 1,
+                                           style: "display:none" }, svg));
+  const tip = $("tip");
+  const overlay = el("rect", { x: P.l, y: P.t, width: W - P.l - P.r, height: H - P.t - P.b,
+                               fill: "transparent" }, svg);
+  const wrap = $("chartWrap");
+  overlay.addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect();
+    const sx = (ev.clientX - r.left) * W / r.width;          // cursor in viewBox units
+    let i = Math.round((sx - P.l) / (W - P.l - P.r) * (n - 1));
+    i = Math.max(0, Math.min(n - 1, i));
+    const cx = xAt(i);
+    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.style.display = "";
+    let rows = "";
+    vis.forEach((o, k) => {
+      const v = o.s.values[i];
+      if (v == null) { dots[k].style.display = "none"; }
+      else { dots[k].setAttribute("cx", cx); dots[k].setAttribute("cy", y(v)); dots[k].style.display = ""; }
+      rows += `<div class="row"><i style="background:${color(o.i)}"></i>`
+            + `${memberLabel[o.s.key] || o.s.label}<span>${fmt(v)}</span></div>`;
+    });
+    tip.innerHTML = `<b>${dates[i]}</b>${rows}`;
+    tip.style.display = "block";
+    // place tooltip in chartWrap pixel space, flipping side near the right edge
+    const px = (cx / W) * wrap.clientWidth;
+    const left = px > wrap.clientWidth - 160 ? px - tip.offsetWidth - 12 : px + 12;
+    tip.style.left = Math.max(0, left) + "px";
+    tip.style.top = "8px";
   });
-  points.forEach(p => {
-    if (p.y != null) el("circle", { cx: x(p.x), cy: y(p.y), r: 3, fill: color(0), "fill-opacity": 0.6 }, svg);
+  overlay.addEventListener("mouseleave", () => {
+    cross.style.display = "none"; tip.style.display = "none"; dots.forEach(d => d.style.display = "none");
   });
 }
 
-const RENDERERS = { line: lineChart, stacked_area: stackedAreaChart, stream: streamChart, scatter: scatterChart };
-
-function showMsg(text, isError) {
-  $("chart").innerHTML = `<div class="msg${isError ? " error" : ""}">${text}</div>`;
-  $("legend").innerHTML = "";
+function drawLegend() {
+  if (!lastData) { $("legend").innerHTML = ""; return; }
+  $("legend").innerHTML = lastData.series.map((s, i) =>
+    `<span class="${hidden.has(s.key) ? "off" : ""}" data-k="${s.key}">`
+    + `<i style="background:${color(i)}"></i>${memberLabel[s.key] || s.label}</span>`).join("");
+  [...$("legend").children].forEach(sp => sp.onclick = () => {
+    const k = sp.dataset.k;
+    if (hidden.has(k)) hidden.delete(k); else hidden.add(k);
+    draw();
+  });
 }
 
-async function render() {
-  const metric = $("metric").value;
-  const tags = [...selected];
-  if (!tags.length) { showMsg("Select at least one country."); return; }
+// ───────────────────────── deep-link (URL hash) ─────────────────────────
+function currentState() {
+  const m = curMetric();
+  return {
+    metric: curMetricId,
+    members: m && m.src !== "single" ? selectedMembers() : [],
+    country: $("country").value || "",
+    freq: $("freq").value,
+    campaign: $("campaign").value,
+    chart: chartType,
+  };
+}
+function writeHash() {
+  const s = currentState();
+  const p = new URLSearchParams({ metric: s.metric || "", members: s.members.join(","),
+    country: s.country, freq: s.freq, campaign: s.campaign, chart: s.chart });
+  history.replaceState(null, "", "#" + p.toString());
+}
+function readHash() {
+  if (!location.hash) return null;
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (!p.get("metric")) return null;
+  return { metric: p.get("metric"), members: (p.get("members") || "").split(",").filter(Boolean),
+    country: p.get("country") || "", freq: p.get("freq") || "yearly",
+    campaign: p.get("campaign") || "", chart: p.get("chart") || "line" };
+}
 
-  let url = `/api/chart?metric=${encodeURIComponent(metric)}&tags=${tags.map(encodeURIComponent).join(",")}&freq=${$("freq").value}`;
-  const sub = METRIC_SUB[metric];
-  if (sub && $("subFilter").value) url += `&${sub.param}=${encodeURIComponent($("subFilter").value)}`;
-
-  showMsg("Loading…");
-  const data = await api(url);
-  if (data.error) { showMsg(data.error, true); return; }
-
-  // Raw scatter metrics (e.g. battles) return points, not aligned series.
-  if (data.scatter) {
-    rawScatter($("chart"), data.points || []);
-    $("legend").innerHTML = `<span><i style="background:${color(0)}"></i>${metric}</span>`;
-    return;
+// Apply a saved/linked state. Falls back gracefully when a referenced metric,
+// campaign or country is absent (e.g. a link opened against a different DB).
+async function applyState(s) {
+  suppress = true;
+  if (s.campaign && [...$("campaign").options].some(o => o.value === s.campaign)) $("campaign").value = s.campaign;
+  curMetricId = metrics[s.metric] ? s.metric : curMetricId;
+  highlightCatalog();
+  chartType = CHART_TYPES.includes(s.chart) ? s.chart : "line";
+  await loadMembers();
+  $("freq").value = s.freq || "yearly";
+  if (s.country && [...$("country").options].some(o => o.value === s.country)) $("country").value = s.country;
+  if (s.members && s.members.length) {
+    const want = new Set(s.members);
+    $("members").querySelectorAll("input").forEach(b => b.checked = want.has(b.value));
   }
-
-  if (!data.series || !data.series.length) { showMsg("No data for this selection."); return; }
-  RENDERERS[$("chartType").value]($("chart"), data.dates, data.series);
-  $("legend").innerHTML = data.series.map((s, i) =>
-    `<span><i style="background:${color(i)}"></i>${s.tag}</span>`).join("");
-}
-
-// Show/populate the sub-filter dropdown when the chosen metric needs one.
-function syncSubFilter() {
-  const sub = METRIC_SUB[$("metric").value];
-  if (!sub) { $("subCtl").style.display = "none"; return; }
-  $("subCtl").style.display = "";
-  $("subLabel").textContent = sub.label;
-  const opts = filters[sub.dim] || [];
-  $("subFilter").innerHTML = opts.length
-    ? opts.map(o => `<option value="${o}">${o}</option>`).join("")
-    : `<option value="">(none extracted)</option>`;
-}
-
-async function init() {
-  const s = await api("/api/summary");
-  $("range").textContent = `years ${s.year_min}–${s.year_max} · ${s.snapshots} snapshots`;
-  const cards = [
-    ["Snapshots", s.snapshots], ["Countries", s.countries],
-    ["Country facts", s.fact_country], ["Building facts", s.fact_building],
-    ["Pop facts", s.fact_pop], ["Law facts", s.fact_law],
-  ];
-  $("stats").innerHTML = cards.map(c => `<div class="stat"><b>${c[1].toLocaleString()}</b><small>${c[0]}</small></div>`).join("");
-
-  // Y-axis dropdown (grouped via <optgroup>).
-  $("metric").innerHTML = METRIC_GROUPS.map(g =>
-    `<optgroup label="${g.label}">` +
-    g.metrics.map(([v, lbl]) => `<option value="${v}">${lbl}</option>`).join("") +
-    `</optgroup>`).join("");
-
-  filters = await api("/api/filters");
-
-  // Country picker: top-12 (by latest GDP) first, then the rest alphabetical.
-  const all = (await api("/api/tags")).tags;          // [{ tag, top12 }] in GDP order
-  const top = all.filter(t => t.top12).map(t => t.tag);
-  const rest = all.filter(t => !t.top12).map(t => t.tag).sort();
-  selected = new Set(top);
-  const checkbox = t => `<label><input type="checkbox" value="${t}" ${selected.has(t) ? "checked" : ""}>${t}</label>`;
-  $("picker").innerHTML =
-    `<div class="grouphdr">Top 12 by GDP</div>` + top.map(checkbox).join("") +
-    (rest.length ? `<div class="grouphdr">Other countries</div>` + rest.map(checkbox).join("") : "");
-  $("picker").addEventListener("change", e => {
-    if (e.target.checked) selected.add(e.target.value); else selected.delete(e.target.value);
-  });
-
-  $("metric").addEventListener("change", syncSubFilter);
-  $("render").addEventListener("click", render);
-  syncSubFilter();
+  syncChartTypes();
+  suppress = false;
   render();
+}
+
+// ───────────────────────── saved views (sidecar) ─────────────────────────
+async function loadViews() {
+  const views = (await api("/api/views")).views || [];
+  const host = $("views");
+  if (!views.length) { host.innerHTML = '<div class="views-empty">No saved views yet.</div>'; return; }
+  host.innerHTML = "";
+  views.forEach(v => {
+    const row = document.createElement("div");
+    row.className = "view";
+    row.innerHTML = `<span class="name" title="${v.metric}">${v.name || "(unnamed)"}</span><span class="del">×</span>`;
+    row.querySelector(".name").onclick = () => applyState(v);
+    row.querySelector(".del").onclick = async () => {
+      await fetch(`/api/views?id=${v.id}`, { method: "DELETE" });
+      loadViews();
+    };
+    host.appendChild(row);
+  });
+}
+async function saveView() {
+  const name = $("viewName").value.trim();
+  if (!name) { $("viewName").focus(); return; }
+  if (!curMetric()) return;
+  const body = JSON.stringify({ name, ...currentState() });
+  await fetch("/api/views", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  $("viewName").value = "";
+  loadViews();
+}
+
+// ──────────────────────────────── init ────────────────────────────────
+async function init() {
+  const cs = (await api("/api/campaigns")).campaigns || [];
+  $("campaign").innerHTML = cs.map(c =>
+    `<option value="${c.id}">${c.name || ("campaign " + c.id)}${c.year_min != null ? ` (${c.year_min}–${c.year_max})` : ""}</option>`).join("");
+  if (cs.length) $("sub").textContent = `${cs.length} campaign${cs.length > 1 ? "s" : ""}`;
+
+  const ms = (await api("/api/metrics")).metrics || [];
+  ms.forEach(m => {
+    metrics[m.id] = m;
+    let g = groups.find(x => x.label === m.group);
+    if (!g) { g = { label: m.group, items: [] }; groups.push(g); }
+    g.items.push(m);
+  });
+  curMetricId = ms.length ? ms[0].id : null;
+  renderCatalog();
+
+  // events
+  const reMembers = debounce(render, 160);
+  $("search").addEventListener("input", renderCatalog);
+  $("campaign").addEventListener("change", async () => { $("country").innerHTML = ""; await loadMembers(); render(); });
+  $("freq").addEventListener("change", render);
+  $("country").addEventListener("change", render);
+  $("members").addEventListener("change", reMembers);
+  $("memToggle").addEventListener("click", () => {
+    const boxes = [...$("members").querySelectorAll("input")];
+    const allOn = boxes.every(b => b.checked);
+    boxes.forEach(b => b.checked = !allOn);
+    render();
+  });
+  [...$("chartType").children].forEach(b => b.addEventListener("click", () => {
+    if (b.disabled) return;
+    chartType = b.dataset.t; syncChartTypes(); draw(); writeHash();
+  }));
+  $("saveView").addEventListener("click", saveView);
+  $("viewName").addEventListener("keydown", e => { if (e.key === "Enter") saveView(); });
+
+  loadViews();
+
+  const hashState = readHash();
+  if (hashState && metrics[hashState.metric]) {
+    await applyState(hashState);
+  } else if (curMetricId) {
+    await loadMembers();
+    syncChartTypes();
+    render();
+  }
 }
 
 init();

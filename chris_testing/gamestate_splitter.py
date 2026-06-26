@@ -27,10 +27,12 @@ def main() -> None:
 		outPath = outDirPath / f"split_gamestate{j}.txt"
 		while readLine := readFile.readline():
 			# print(str(i) + ": " + str(readLine))
-			if i == 100000:
+			if i == 10000:
 				i = 0
 				j += 1
-				if j > 1000:
+				if j > 10000:
+					outPath = Path(str(outPath)[:-9] + str(j) + ".txt")
+				elif j > 1000:
 					outPath = Path(str(outPath)[:-8] + str(j) + ".txt")
 				elif j > 100:
 					outPath = Path(str(outPath)[:-7] + str(j) + ".txt")

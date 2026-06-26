@@ -4,20 +4,48 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::extract::SaveData;
 
 const SCHEMA: &str = include_str!("../schema/schema.sql");
 
+/// Additive-only, idempotent schema migrations applied after `SCHEMA` in `open`.
+/// New `fact_*` tables go in `schema.sql` (CREATE … IF NOT EXISTS); columns added
+/// to *existing* tables go here as `ALTER TABLE … ADD COLUMN`, which is re-run on
+/// every open and tolerant of "duplicate column name" (i.e. already applied). This
+/// is what lets new metrics be added to a DB whose saves are already deleted —
+/// old campaigns simply read NULL for the new column. Destructive changes
+/// (drop/rename/retype) are NOT supported here and still require a fresh DB.
+const MIGRATIONS: &[&str] = &[
+    // e.g. "ALTER TABLE fact_country ADD COLUMN new_metric REAL",
+    "ALTER TABLE fact_country ADD COLUMN legitimacy REAL",
+    "ALTER TABLE snapshots ADD COLUMN active_wars INTEGER",
+];
+
 pub struct Db {
     conn: Connection,
+    /// playthrough_id -> campaign_id cache (one `dim_campaign` hit per new campaign).
+    campaign_ids: HashMap<String, i64>,
     /// tag -> country_id cache, so we hit `dim_country` once per new tag.
     country_ids: HashMap<String, i64>,
     /// building code -> building_type_id cache.
     building_type_ids: HashMap<String, i64>,
     /// state ids already inserted into dim_state this run.
     seen_states: std::collections::HashSet<i64>,
+}
+
+/// Apply each additive migration idempotently, ignoring "already applied"
+/// (duplicate column) errors so re-opening an up-to-date DB is a no-op.
+fn apply_migrations(conn: &Connection) -> Result<()> {
+    for stmt in MIGRATIONS {
+        match conn.execute_batch(stmt) {
+            Ok(()) => {}
+            Err(e) if e.to_string().contains("duplicate column name") => {}
+            Err(e) => return Err(e).with_context(|| format!("migration `{stmt}`")),
+        }
+    }
+    Ok(())
 }
 
 impl Db {
@@ -33,8 +61,18 @@ impl Db {
         )
         .context("applying pragmas")?;
         conn.execute_batch(SCHEMA).context("applying schema")?;
+        apply_migrations(&conn)?;
 
         // Warm the dimension caches from any prior run.
+        let mut campaign_ids = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT campaign_id, playthrough_id FROM dim_campaign")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (id, pid) = row?;
+                campaign_ids.insert(pid, id);
+            }
+        }
         let mut country_ids = HashMap::new();
         {
             let mut stmt = conn.prepare("SELECT country_id, tag FROM dim_country")?;
@@ -61,7 +99,7 @@ impl Db {
                 seen_states.insert(row?);
             }
         }
-        Ok(Self { conn, country_ids, building_type_ids, seen_states })
+        Ok(Self { conn, campaign_ids, country_ids, building_type_ids, seen_states })
     }
 
     /// Snapshot of completed files (source_file -> (file_size, file_mtime)), read
@@ -88,29 +126,70 @@ impl Db {
         &mut self,
         source_file: &str,
         content_hash: &str,
-        save_version: Option<&str>,
         file_size: i64,
         file_mtime: i64,
         data: &SaveData,
     ) -> Result<usize> {
         let tx = self.conn.transaction()?;
 
+        // Resolve (or create) this save's campaign from its intrinsic playthrough_id
+        // before the snapshot row, which references it. A new campaign is auto-named
+        // "<primary mod> #<n>" (n = next per-mod ordinal); primary mod = last in the
+        // load order (typically the total-conversion).
+        let campaign_id = match self.campaign_ids.get(&data.playthrough_id) {
+            Some(&id) => id,
+            None => {
+                let existing: Option<i64> = tx
+                    .query_row(
+                        "SELECT campaign_id FROM dim_campaign WHERE playthrough_id = ?1",
+                        params![data.playthrough_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let id = match existing {
+                    Some(id) => id,
+                    None => {
+                        let primary_mod = data.mods.last().map(String::as_str).unwrap_or("Unknown mod");
+                        let n: i64 = tx.query_row(
+                            "SELECT COUNT(*) FROM dim_campaign WHERE mod_name = ?1",
+                            params![primary_mod],
+                            |r| r.get(0),
+                        )?;
+                        let name = format!("{primary_mod} #{}", n + 1);
+                        let mods_joined = data.mods.join(", ");
+                        tx.query_row(
+                            "INSERT INTO dim_campaign
+                                (playthrough_id, name, mod_name, mod_version, mods)
+                             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING campaign_id",
+                            params![data.playthrough_id, name, primary_mod, data.save_version, mods_joined],
+                            |r| r.get(0),
+                        )?
+                    }
+                };
+                self.campaign_ids.insert(data.playthrough_id.clone(), id);
+                id
+            }
+        };
+
         tx.execute(
             "INSERT OR REPLACE INTO snapshots
-                (source_file, game_date, game_year, save_version, content_hash,
-                 num_countries, cumulative_wars, num_power_blocs, avg_prestige, highest_prestige)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                (campaign_id, source_file, game_date, game_year, save_version, content_hash,
+                 num_countries, cumulative_wars, num_power_blocs, avg_prestige, highest_prestige,
+                 active_wars)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
+                campaign_id,
                 source_file,
                 data.game_date,
                 data.game_year,
-                save_version,
+                data.save_version,
                 content_hash,
                 data.countries.len() as i64,
                 data.globals.war_count,
                 data.power_blocs.len() as i64,
                 data.globals.avg_prestige,
                 data.globals.highest_prestige,
+                data.globals.active_war_count,
             ],
         )?;
         let snapshot_id = tx.last_insert_rowid();
@@ -213,11 +292,11 @@ impl Db {
                      battle_count, party_active_count, decree_count, treaty_count,
                      infamy, merchant_marine_shortage, gov_cash_reserves, building_income,
                      building_expense, military_pol_strength, pop_eligible_voters,
-                     population_slaves, population_slave_workforce, slave_sol)
+                     population_slaves, population_slave_workforce, slave_sol, legitimacy)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
                      ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42,
-                     ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52)",
+                     ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52, ?53)",
             )?;
             let as_int = |v: Option<f64>| v.map(|x| x.round() as i64);
             for (country_id, c) in &resolved {
@@ -286,6 +365,7 @@ impl Db {
                     as_int(c.population_slaves),
                     as_int(c.population_slave_workforce),
                     c.slave_sol,
+                    c.legitimacy,
                 ])?;
                 written += 1;
             }
@@ -637,15 +717,22 @@ impl Db {
             }
         }
 
-        // Group 22: per-religion fervor / war casualties.
+        // Group 22: per-culture fervor / war casualties, plus the culture-id→name
+        // dimension (so pop.culture_id can be labelled for by-culture charts).
         {
             let mut ins = tx.prepare_cached(
                 "INSERT OR REPLACE INTO fact_culture
                     (snapshot_id, culture_name, current_fervor, war_casualties)
                  VALUES (?1, ?2, ?3, ?4)",
             )?;
+            let mut ins_dim = tx.prepare_cached(
+                "INSERT OR IGNORE INTO dim_culture (culture_id, code) VALUES (?1, ?2)",
+            )?;
             for c in &data.cultures {
                 ins.execute(params![snapshot_id, c.name, c.fervor, c.war_casualties])?;
+                if c.id >= 0 {
+                    ins_dim.execute(params![c.id, c.name])?;
+                }
             }
         }
 

@@ -1,0 +1,649 @@
+# Metric Ideas — exhaustive chartable-metric catalog derived from fields.txt
+
+Goal: for every chartable field in `chris_testing/fields.txt`, enumerate as many
+**time-series** metrics (x = save date) as can be built from it. This is a brainstorm /
+backlog, NOT the approved catalog — the approved catalog lives in
+`chris_testing/wanted_charts.md`. Promote rows from here into wanted_charts.md when wanted.
+
+## Vocabulary (matches wanted_charts.md / src/dashboard.rs)
+- **Scope** — `Global` (one aggregated series over all countries), `National`, or
+  **per-entity** for non-country databases (per `State`, `Company`, `IG`, `War`, `PowerBloc`, …).
+  - **National means one line PER country (all countries), plus a global-average overlay line
+    on by default** — filterable by tag / rank / category-rank. Any field that is a single
+    value per country (prestige, infamy, legitimacy, tax_level, GDP, money, base_wage, …) is
+    charted this way: N country lines + the world-average reference line. "National [ready]"
+    below is shorthand for exactly this — never a single line.
+- **Booleans are never charted as 0/1 lines.** A field that is just true/false per entity is
+  always **scoped out one level** and turned into a COUNT of the entities where it is true,
+  with **one line per natural category member**. E.g. IG `in_government` → one line per
+  interest-group type, value = # countries where that IG is in government this month; building
+  `subsidized` → one line per building type, value = # subsidized buildings of that type. If a
+  bool has no sub-category (e.g. country `in_default`), it collapses to a single Global count line.
+- **Breakdown (brk)** — splits one metric into multiple series. Dims seen in the save:
+  `Country`, `Goods`, `PopType`/`Profession`, `Strata` (lower/middle/upper),
+  `Culture`, `Religion`, `BuildingType`, `BuildingGroup`, `InterestGroup`,
+  `PoliticalMovement`, `Party`, `Company`, `State`, `StrategicRegion`, `Law`/`LawGroup`,
+  `War`, `PowerBloc`, `Institution`, `Technology`, `IncomeSource`/`ExpenseSource`,
+  `EmploymentStatus`, `Resource`.
+- **Agg** — `SUM` / `COUNT` (additive → stackable), `AVG` / `wAVG` (pop-weighted) /
+  `ratio` / `MAX` / `MIN` / `latest` (not stackable).
+- **Derivation (xform / post)** — `%growth` (period-over-period), `per-capita` (÷ pop),
+  `%-of-total` (÷ a denominator), `share` (member ÷ sum of members), `Δ` (level diff).
+- **Status** — `[ready]` data already in analysis.db · `[derived]` dashboard math over ready
+  data · `[extract]` needs a new/fixed extractor + reload.
+
+> Convention below: each bullet is `Scope | Metric — Agg [status]` and, where useful,
+> `Breakdowns: …`. A "% growth / per-capita / % of total" sub-bullet means that derived
+> variant is also worth offering. Fields that are pure IDs, seeds, flags, colors, names,
+> dead_objects, AI scratch state, supply-path geometry, or scope/event-target plumbing are
+> intentionally **omitted as non-chartable** (noted per section where relevant).
+
+===============================================================================
+# 1. SNAPSHOT / WORLD-LEVEL (top-level keys, counters)
+===============================================================================
+Source: top-level `date`, `counters/*`, `country_manager` aggregates.
+
+- Global | Number of living countries — COUNT [ready]  (`counters/num_countries`)
+  - %growth; Δ (net countries formed−annexed per period)
+- Global | Number of markets — COUNT [ready]  (`counters/markets`, `markets_counter`)
+- Global | Number of power blocs — COUNT [ready]  (`counters/num_power_blocs`)
+- Global | Active wars — COUNT [ready]  (war_manager dead=false; already wired)
+- Global | Active diplomatic plays — COUNT [extract]  (`counters/diplomatic_play_participants`, or count diplomatic_plays active)
+- Global | Provinces occupied — COUNT [extract]  (`counters/province_occupation`)
+- Global | Front provinces — COUNT [extract]  (`counters/front_provinces`)
+- Global | Canal connections — COUNT [extract]  (`counters/canal_connections`)
+- Global | Harvest-condition events active — COUNT [extract]  (`counters/harvest_conditions`)
+- Global | Total constructions in progress — COUNT [extract]  (`counters/constructions_progressed` / construction queues)
+- Global | New countries formed cumulative — COUNT [extract]  (`country_formations`)
+- Global | Countries alive (survival curve) — COUNT [extract]  (count living countries; `dead` flag / `game_over_date`, NOT the dead_objects graveyard)
+  (counters mostly internal tick bookkeeping; the COUNT-style ones above are the chartable subset.)
+
+===============================================================================
+# 2. COUNTRY SCALARS  (country_manager/database/<country_id>/*)
+===============================================================================
+The richest source. Default National = one line per country (all countries) + a global-average
+overlay line; Global SUM/AVG/MAX are separate aggregate charts where noted.
+
+## 2.1 Headline indicators (each: one line per country + global-average overlay)
+- prestige — National (every country + global avg) [ready]; also Global MAX [ready]; %growth; rank
+- infamy — National (every country + global avg) [ready]; also Global MAX; %growth
+- legitimacy — National (every country + global avg) [ready] (counters.legitimacy)
+- tax_level — National (every country + global avg) [ready]
+- supply_ship_construction_level — National (every country + global avg) [extract]; Global SUM
+- supply_ships — National (every country + global avg) [extract]; Global SUM
+- in_default (bool → scoped out) — Global | # countries in default — COUNT [extract]
+- construction_paused (bool → scoped out) — Global | # countries with construction paused — COUNT [extract]
+- country_type / government — Global | # countries per country_type or government type — COUNT [extract]; Breakdowns: CountryType, Government
+
+## 2.2 Budget — flows (country_manager/.../budget)
+- weekly_income (total) — National [ready]; Global SUM; %growth; per-capita
+  - Breakdowns: IncomeSource — extract from **country_building_budget/incomes/<cat>** (income_taxes,
+    poll_taxes, dividends_taxes, government_share_dividends, tariffs), NOT the positional array.
+    See Appendix decode: the array's big universal income slots (4, 9) are country-level lines not
+    present in cbb. [extract]
+- weekly_expenses (total) — National [ready]; Global SUM; %growth; per-capita
+  - Breakdowns: ExpenseSource — extract from **country_building_budget/expenses/<cat>**
+    (government_goods/wages, military_goods/wages, subsidies, subventions, construction_goods,
+    government_share_losses). Country-level lines (interest, etc.) live only in the positional
+    array at the Appendix-decoded slots and remain partly UNIDENTIFIED. [extract]
+- net balance (income − expenses) — National [derived]; Global SUM
+- balance_trend / money_trend — National (latest_sample) [extract] (embedded trend channels — can backfill intra-snapshot series)
+- money (treasury) — National [ready]; Global SUM; debt = negative
+- credit — National [extract]; Global SUM
+- principal (debt) — National [extract]; Global SUM; Global | # countries with debt COUNT
+- investment_pool — National [extract]; Global SUM; per-capita
+- weekly_investment_pool_change_from_construction / _from_investment — National [extract]
+- base_wage — National [ready]; Global AVG
+- average_productivity — National [ready]; Global AVG; %growth
+- government_cash_reserves_ownership — National [extract]
+- building_tax_waste / consumption_tax_waste — National [extract]; Global SUM
+- pop_income_from_diplomacy (income_per_pop) — National [extract]
+- tariffs/tax counters (tariffs_counter, tax_level_counter, minting_counter,
+  interest_counter, additional_income_counter) — National levels [extract]
+- diplomacy_expenses — National SUM [extract]
+- Budget breakdown by BuildingType: country_building_budget/{expenses,incomes}/<cat>/values/<building_key>
+  - National | gov-goods / wages / subsidies / income-tax / dividends spend per BuildingType — SUM [extract]
+  - Breakdowns: BuildingType, and the expense/income category as a second facet
+- current_price_report/goods/<good>/value — National | internal price of each good — [extract]; Breakdowns: Goods
+
+## 2.3 Budget — investment detail
+- budget/investment/<building_key> — National | gov investment per BuildingType — SUM [extract]; Breakdowns: BuildingType
+- previous_building_group_investments/<bg_*> — National | investment per BuildingGroup — SUM [extract]; Breakdowns: BuildingGroup
+- previous_company_investments / company_investment — National [extract]
+- total_domestic_investment / total_foreign_investment (from ai) — National [extract]; Global SUM
+
+## 2.4 Embedded per-country trend channels (sampled history inside each save)
+These are native trend buffers — can seed a denser line than snapshot cadence.
+- gdp/channels — National GDP [ready]; Global SUM [ready]; %growth; per-capita
+- prestige/channels — National [ready]
+- literacy/channels — National literacy rate [ready]; Global AVG; %change; Breakdowns: Culture, Religion, PopType, Strata
+- avgsoltrend/channels — National avg SoL [ready]; Global AVG; %change; Breakdowns: Culture, Religion, PopType, Strata
+
+## 2.5 Tariffs / trade policy
+- export_tariffs/<good>/level, import_tariffs/<good>/level — National | tariff level per good [extract]; Breakdowns: Goods
+- taxed_goods count — National COUNT [extract]; Global AVG
+
+## 2.6 pop_statistics (per country) — big breakdown surface
+Population stocks:
+- population (Σ strata) — National [ready]; Global SUM; %growth; per-capita base
+- population_lower/middle/upper_strata — National [ready]; Breakdowns: Strata (stack);
+  share-of-total; %growth
+- population_radicals / population_loyalists — National [ready]; %-of-total; "radicalism"
+  signed chart (radicals −, loyalists +)
+- population_political_participants / population_eligible_voters — National [extract];
+  participation rate = participants ÷ population [derived]
+- population_salaried/subsisting/unemployed/government/military/laborer_workforce —
+  National [extract]; Breakdowns: EmploymentStatus (stack); unemployment rate =
+  unemployed ÷ workforce [derived]
+- population_slaves / population_slave_workforce — National [extract]; Global SUM; %-of-total
+- primary_cultures_population — National [extract]; primary-culture share [derived]
+Wealth / welfare:
+- total_wealth — National [extract]; Global SUM; per-capita = wealth ÷ pop [derived]
+- military_political_strength — National [extract]; Global SUM
+- primary_cultures_standard_of_living / slave_standard_of_living — National [extract]
+- vacancies_new_culture / vacancies_by_culture — National [extract]; Breakdowns: Culture
+By-Culture arrays (population_by_culture, wealth_by_culture, political_participants_by_culture,
+  military_pol_str_by_culture, standard_of_living_by_culture, total_pol_str_by_culture):
+- National, Breakdowns: Culture — population / wealth / participants / mil-pol-str / SoL /
+  total-pol-str per culture — [extract]; share-of-total per culture
+By-Religion arrays (pop_by_religion_data/total, political_participants_by_religion,
+  wealth_by_religion, military_pol_str_by_religion, standard_of_living_by_religion,
+  total_pol_str_by_religion):
+- National, Breakdowns: Religion — same six measures per religion — [extract]
+By-PopType arrays (total_pol_str_by_pop_type, wealth_pol_str_by_pop_type,
+  population_by_profession, population_workforce_by_profession, population_employable_qualifications):
+- National, Breakdowns: PopType/Profession — pol-strength / wealth-pol-str / population /
+  workforce / employable-by-qualification per profession — [extract]
+- culture_types_present / religions_present — National | # cultures / # religions present —
+  COUNT [extract]; Global AVG (diversity index)
+Embedded pop_statistics trend channels (native history):
+- trend_population, trend_population_lower/middle/upper_strata, trend_radicals,
+  trend_loyalists — National sampled series [extract]; Breakdowns: Strata
+Radicals/loyalists flow stats (pop_radicals_and_loyalists_statistics):
+- loyalists_increase / radicals_increase / radicals_decrease / loyalists_decrease (weekly) —
+  National flow [extract]; net radicalization = radicals_increase − radicals_decrease [derived]
+
+## 2.7 Counters worth charting (country_manager/.../counters)
+- counters/buildings — National | # buildings — COUNT [extract]; Global SUM
+- counters/states — National | # states owned — COUNT [ready via fact_state]; Global SUM
+- counters/characters — National | # characters — COUNT [extract]
+- counters/military_formations — National | # formations — COUNT [extract]
+- counters/political_movements — National | # movements — COUNT [extract]
+- counters/treaties / diplomatic_pact — National | # treaties / pacts — COUNT [extract]
+- counters/ships — National | # ships — COUNT [extract]; Global SUM
+- counters/cultural_acceptance — National | acceptance level — [extract]
+- counters/construction_queue — National | queue length — COUNT [extract]
+(Most other counters are internal scheduler state — omit.)
+
+## 2.8 Monopolies / companies / claims (per country)
+- monopolies count — National COUNT [extract]; Breakdowns: BuildingType (which good monopolized)
+- company_dates / founding_company — National | # companies founded cumulative — COUNT [extract]
+- claims count — National COUNT [extract]
+- dividend_buildings count — National COUNT [extract]
+
+===============================================================================
+# 3. STATES  (states/database/<state_id>)
+===============================================================================
+Per-state facts; roll up to Country via `states.database[*].country`, or Global.
+Default per-entity (State) or aggregated National/Global.
+
+## 3.1 State economy
+- arable_land — State [extract]; National SUM; Global SUM
+- infrastructure / infrastructure_usage — State [extract]; usage ratio = usage÷infra [derived];
+  National SUM; Global AVG of utilization
+- trade_capacity / trade_capacity_usage — State [extract]; utilization ratio [derived]
+- trade/goods/<good>/value + traded_goods — State | trade volume per good — [extract];
+  Breakdowns: Goods; National/Global SUM
+- last_trade_volume_increases — State [extract]
+- devastation — State [extract]; National AVG; Global | # devastated states COUNT
+- land — State [extract]
+- colony_progress / colony — State | colonization progress — [extract]; Global | # active colonizations COUNT
+- pollution (state_region_manager) — State [extract]; National SUM; Global SUM; %growth
+- base_pop_bureaucracy_cost — State [extract]; National SUM
+- incorporation / last_owner_change — Global | # incorporations / ownership changes per period — COUNT [extract]
+
+## 3.2 State budget (state_building_budget) — mirrors country budget, per state
+- expense / income totals — State [extract]; National/Global SUM; Breakdowns: ExpenseSource/IncomeSource, BuildingType
+- per-building-type income_taxes / poll_taxes / dividends_taxes / government_share_dividends /
+  tariffs and per-category expenses (government_goods/wages, military_*, subsidies, …) —
+  State [extract]; Breakdowns: BuildingType, BuildingGroup
+
+## 3.3 State pop_statistics (same shape as country pop_statistics)
+- All §2.6 measures at state grain — State [extract]; Breakdowns: Strata, Culture, Religion,
+  PopType, EmploymentStatus. Enables per-state SoL/literacy/wealth/radicalism maps-over-time.
+- wage — State [extract]; National AVG
+- population_slaves / slave_standard_of_living — State [extract]
+
+## 3.4 State migration
+- pop_migration_statistics: weekly_immigration / weekly_emigration — State flow [extract];
+  net migration = immigration − emigration [derived]; National/Global SUM
+- last_week_pop_migration_statistics (same, last week) — State [extract]
+- migration_buckets/num_to_migrate — State | pending migration — SUM [extract]; Breakdowns: Culture, Religion
+- mass_migration (active) — Global | # mass migrations — COUNT [extract]; Breakdowns: Culture
+
+## 3.5 State resources (state_region_manager/persistent_resources/resources)
+- amount / discovered_amount / undiscovered_amount / depleted_amount per resource type —
+  State [extract]; Breakdowns: Resource (Goods); Global SUM (world reserves over time);
+  depletion = depleted ÷ (discovered+undiscovered) [derived]
+
+===============================================================================
+# 4. POPS  (pops/database/<pop_id>)  — atomic; aggregate up
+===============================================================================
+Per-pop records; aggregate by Country/State and split by PopType/Culture/Religion/Strata.
+(Per-pop id-level is never charted directly; these are the aggregates.)
+
+> **People, not pop records.** A pop is a *group* of similar people, so the count of pop
+> records is NOT a population. "Population" everywhere below means the **sum of each pop's
+> head-count** = Σ (`workforce` + `dependents`) over the pops in scope. Every per-capita /
+> share / weighted-average uses this people total as the denominator/weight — never COUNT(pops).
+> When a flow is "number of people doing X" (converting, starving, …) it is the Σ of the head
+> counts of the matching pops, not the number of matching pop records.
+
+- total population — Σ (workforce + dependents) over pops — Global/National SUM [ready];
+  Breakdowns: PopType, Culture, Religion, Strata; %growth; share-of-total
+- num_literate → literacy rate = Σ num_literate ÷ Σ people — Global/National AVG [ready]; Breakdowns: PopType, Culture, Religion, Strata
+- wealth → avg wealth — Global/National wAVG [extract]; Breakdowns: PopType, Culture, Religion, Strata; per-capita
+- workforce / dependents → workforce ratio, dependency ratio — [extract]
+- political_strength → total / avg political strength — SUM/AVG [extract]; Breakdowns: PopType, IG
+- loyalists_and_radicals → radical/loyalist share — [ready-ish]; Breakdowns: PopType, Culture
+- job_satisfaction — Global/National AVG [extract]; Breakdowns: PopType
+- previous_quality_of_life / wealth_progress — AVG [extract]; %change
+- food_security/value + starvation — Global/National AVG food security [extract];
+  Global | number of starving people (Σ head-counts of starving pops) — SUM [extract]; Breakdowns: Culture, State
+- qualifications — avg qualification — AVG [extract]; Breakdowns: PopType
+- interest_group_support_data/interest_group_support_array → pop support per IG —
+  Breakdowns: InterestGroup (support fraction) [extract]
+- political_movement_support → pop support per movement — Breakdowns: PoliticalMovement [extract]
+- acceptance_data/acceptance_value + acceptance_status — Global/National AVG acceptance [extract];
+  Breakdowns: Culture; fully-accepted vs discriminated population (Σ head-counts) — SUM [extract]
+- social_class — Breakdowns: Strata — population (people) per strata [ready]
+- conversion_religion / assimilation_culture — Global | number of people converting /
+  assimilating per period (Σ head-counts of pops with this set) — SUM [extract];
+  Breakdowns: Religion, Culture (flow of religious conversion / cultural assimilation)
+- weekly_budget — avg pop weekly budget (people-weighted) — wAVG [extract]
+- partial_growth_wa / partial_growth_dn — pop growth momentum — [extract]
+
+===============================================================================
+# 5. INTEREST GROUPS  (interest_groups/database/<interest_group_id>)
+===============================================================================
+Per-IG, scoped to a country. Default National-by-IG (Breakdowns: InterestGroup).
+
+- political_strength — National per IG [extract]; share-of-total; Global AVG
+- radicals_political_strength / loyalists_political_strength — National per IG [extract]; ratio
+- clout — National per IG [extract]; Breakdowns: InterestGroup; clout share within country
+- approval — National per IG approval (−10..+10) [extract]; Global AVG by IG type
+- in_government (bool → scoped out) — **one line per interest-group type, value = # countries
+  where that IG is in government this month** — COUNT [extract]; Breakdowns: InterestGroup
+- movement_support/{supporting_political_strength,supporting_clout,supporting_individuals} —
+  National per IG → movement [extract]
+- counters/pops → membership — National | people in each IG (Σ head-counts of member pops) —
+  SUM [extract]; Breakdowns: InterestGroup; share-of-population
+- Embedded trends: clout_trend, radical_trend, loyalist_trend — native sampled series per IG [extract]
+- civil_war (bool → scoped out) — one line per IG type, value = # countries where that IG is in
+  revolt — COUNT [extract]; Breakdowns: InterestGroup
+- wants_to_leave_party (bool → scoped out) — one line per IG type, value = # countries where
+  that IG wants to leave its party — COUNT [extract]; Breakdowns: InterestGroup
+- traits / ideologies / enabled_traits — one line per trait, value = # IGs with that trait —
+  COUNT [extract]; Breakdowns: Trait
+
+===============================================================================
+# 6. POLITICAL MOVEMENTS  (political_movement_manager/database)
+===============================================================================
+- radicalism — per movement [extract]; National AVG; Global AVG; Breakdowns: PoliticalMovement, Ideology
+- supporters — people backing each movement (Σ head-counts of supporting pops) — SUM [extract];
+  National SUM; share-of-population; Breakdowns: PoliticalMovement
+- Global | # active political movements — COUNT [extract]; Breakdowns: Ideology, Type (independence/law/secession), Culture, Religion
+- start_date — Global | movements started per period — COUNT [extract]
+- failed_movements — Global | movements failed per period — COUNT [extract]
+- civil_war (bool → scoped out) — Global | # movements that became civil wars — COUNT [extract]; Breakdowns: Ideology
+
+## 6.1 Parties (parties/database)
+- votes / num_voters — per party [extract]; National Breakdowns: Party; vote share
+- members / members_to_be — per party COUNT [extract]; Breakdowns: Party
+- Global | # parties — COUNT [extract]; National # legal parties (only_legal_party) COUNT
+
+## 6.2 Political lobbies (political_lobbies/database)
+- appeasement — per lobby [extract]; National AVG; Breakdowns: LobbyType
+- Global | # political lobbies — COUNT [extract]; Breakdowns: Type, target_country
+- members — per lobby COUNT [extract]
+- appeasement_changes/amount — flow [extract]
+
+## 6.3 Elections (election_manager/database)
+- electoral_confidence — National [extract]
+- votes/<party>/raw_votes, raw_num_voters, momentum — per party per election [extract];
+  Breakdowns: Party; turnout = num_voters ÷ eligible [derived]
+- Global | elections held per period — COUNT [extract]
+- campaign_had_election (bool → scoped out) — Global | # countries holding an election
+  campaign this period — COUNT [extract]
+- Embedded votes trend channels — native per-party vote series [extract]
+
+===============================================================================
+# 7. LAWS & GOVERNANCE  (laws/database)
+===============================================================================
+- Global | # countries with law X active — COUNT [extract]; Breakdowns: Law, LawGroup
+  (the original ask: "Global num countries with each governance principles law")
+- progress / phase / setback_count — per in-enactment law [extract]; National enactment progress
+- Global | laws enacted per period — COUNT(by activation_date) [extract]; Breakdowns: LawGroup
+- was_enacted / setback_count — Global | enactment success rate, avg setbacks — [extract]
+- enactment duration = activation_date − enactment_start_date — AVG days-to-enact [derived/extract]
+
+## 7.1 Institutions (institutions/database)
+- investment — per institution per country [extract]; Breakdowns: Institution; National SUM
+- target vs current level — National level per institution [extract]; Breakdowns: Institution
+
+## 7.2 Decrees (decree_manager/database)
+- Global | # active decrees — COUNT [extract]; Breakdowns: DecreeType; National # decrees
+
+## 7.3 Journal entries (journal_entry_manager/database)
+- Global/National | # active journal entries — COUNT [extract]; Breakdowns: Type
+- progress_bars/value vs baseline_value/goal_value — per JE completion % [extract]
+- Global | journal entries completed per period — COUNT [extract]
+(scope/event_targets subtree = plumbing, omit.)
+
+===============================================================================
+# 8. ECONOMY — BUILDINGS  (building_manager/database/<building_id>)
+===============================================================================
+Per-building; aggregate by BuildingType and roll to Country/State via fact_state.
+
+Stocks / sizing:
+- levels / last_updated_level — Global/National | total building levels — SUM [extract];
+  Breakdowns: BuildingType, BuildingGroup; per-country
+- active (bool → scoped out) — one line per building type, value = # active buildings of that
+  type — COUNT [extract]; Breakdowns: BuildingType; idle = total − active [derived]
+- Global | # buildings — COUNT [extract]; Breakdowns: BuildingType; built per period (establishment_date)
+Labor:
+- staffing / previous_staffing — Global/National employment — SUM [extract]; Breakdowns: BuildingType
+- hiring_rate — AVG [extract]; hiring_rate_changed_last_week
+- employee_transfers/transfer_total + transfer_literate — flow [extract]
+- failed_hires/qualifying_workforce — Global | failed hires — SUM/COUNT [extract]; Breakdowns: PopType
+- last_layoff_date / last_failed_hire_date / auto_downsize_start_date — Global | # buildings
+  laying off / downsizing per period — COUNT [extract]
+Money:
+- profit_after_reserves / profit_after_investments — Global/National | building profit — SUM [extract]; Breakdowns: BuildingType, BuildingGroup; %growth
+- income_taxes / dividends_taxes / dividends / government_dividends — SUM [extract]; Breakdowns: BuildingType
+- cash_reserves — Global/National SUM [extract]
+- goods_cost / goods_sales — SUM [extract]; margin = sales − cost [derived]
+- trade_revenue / tolls / ownership_income / other_building_dividends — SUM [extract]
+- subsidized (bool → scoped out) — one line per building type, value = # subsidized buildings
+  of that type — COUNT [extract]; Breakdowns: BuildingType. (balance_subsidies / subventions →
+  Σ subsidy spend — SUM [extract]; Breakdowns: BuildingType)
+- tariffs — SUM [extract]
+- slave_upkeep / slave_goods — SUM [extract]
+Production:
+- throughput — AVG utilization [extract]; Breakdowns: BuildingType
+- input_goods/goods/<good>/value — Global | input consumption per good — SUM [extract]; Breakdowns: Goods
+- output_goods/goods/<good>/value — Global | output production per good — SUM [extract]; Breakdowns: Goods
+- input_goods_shortage (bool → scoped out) — one line per building type, value = # buildings of
+  that type with an input shortage — COUNT [extract]; Breakdowns: BuildingType
+- produced_supply / supply_ship_construction — SUM [extract]
+- production_methods — Global | adoption count per PM — COUNT [extract]; Breakdowns: ProductionMethod
+Ownership (building_ownership_manager):
+- levels / employed_levels per owner — Breakdowns: Country (foreign ownership) [extract]
+- privatization (bool → scoped out) — one line per building type, value = # privately-owned
+  buildings of that type — COUNT [extract]; Breakdowns: BuildingType
+- average_employee_earnings — Global/National AVG wage [extract]
+
+## 8.1 Companies (companies/database/<company_id>)
+- prosperity (numeric) — per company [extract]; National/Global AVG; Breakdowns: Company
+- prosperous (bool → scoped out) — one line per company type, value = # prosperous companies of
+  that type — COUNT [extract]; Breakdowns: CompanyType
+- can_produce_prestige_goods (bool → scoped out) — one line per company type, value = # companies
+  of that type producing prestige goods — COUNT [extract]; Breakdowns: CompanyType
+- Embedded trends (native sampled series): productivity_trend, size_trend, profit_trend,
+  revenue_trend, prosperity_trend, building_type_trensds[per type] — per company [extract];
+  Breakdowns: Company; National SUM of company profit/revenue; cumulative profit
+- regional_hqs / company_charters count — per company COUNT [extract]
+- Global | # companies — COUNT [extract]; Breakdowns: CompanyType, Country; founded per period
+- company_charters/database (expiration_date) — Global | active charters — COUNT [extract]
+
+===============================================================================
+# 9. MARKETS & TRADE  (market_manager)
+===============================================================================
+- world_market/price_trend (native channels) — Global | world price per good — [ready-ish];
+  Breakdowns: Goods; %-difference-from-base [derived]; %growth
+- per-market (database/<market_id>) owner — Global | # markets, market size by owner [extract]
+- active_world_market_hubs + trade_centers/hub_connections — Global | # active trade hubs — COUNT [extract]
+- (buy/sell orders per good are noted in wanted_charts as [extract] — sit in market internals)
+- shipping_lane_manager: convoy_cost, travel_distance per lane — Global AVG convoy cost [extract];
+  Breakdowns: Country; Global | # shipping lanes COUNT
+- supply_network_manager — (sparse in save; mostly internal) — Global | network size if present [extract]
+- strait_manager: first/second_toll_rate — per strait toll [extract]; Global AVG toll;
+  access_policy/status — Global | # straits closed/restricted — COUNT [extract]
+
+===============================================================================
+# 10. MILITARY  (formations, units, battles, wars)
+===============================================================================
+
+## 10.1 Combat units (new_combat_unit_manager/database)
+- current_manpower — Global/National | total manpower — SUM [extract]; Breakdowns: Country, Culture, UnitType
+- num_demoralized — SUM [extract]; demoralized share [derived]
+- current_veterancy_level / xp_towards_next_level — AVG veterancy [extract]; Breakdowns: UnitType
+- mobilization (bool → scoped out) — one line per unit type, value = # mobilized units of that
+  type — COUNT [extract]; Breakdowns: UnitType, Country
+- Global | # combat units — COUNT [extract]; Breakdowns: UnitType, Country, Culture
+
+## 10.2 Military formations (military_formation_manager/database)
+- supply / delivered_supply / demobilization_value — AVG/SUM [extract]; supply ratio [derived]
+- Global/National | # formations — COUNT [extract]; Breakdowns: Country, Type (army/fleet)
+- creation_date / last_split_date — formations raised per period — COUNT [extract]
+(supply paths / travel geometry = omit.)
+
+## 10.3 Ships (ship_manager, ship_construction_manager, ship_templates_manager)
+- Global/National | # ships — COUNT [extract]; Breakdowns: Country, ShipType
+- ship_construction queue length / construction_left — Global | ships under construction — COUNT/SUM [extract]
+
+## 10.4 Wars (war_manager/database)
+- Global | active wars — COUNT [ready]; wars started/ended per period (start_date/peace_date) COUNT [extract]
+- days_since_exhaustion — per war [extract]; National war_support per participant
+- war_participants/war_support, initial_war_support, battles/exhaustion/situations deltas —
+  per participant war support trajectory [extract]; Breakdowns: Country
+- occupations/fraction — Global | total occupied fraction — SUM [extract]; National occupied
+
+## 10.5 Battles (battle_manager/database)
+- Global | battles per period — COUNT [ready-ish]; Breakdowns: type (land/naval)
+- attacker/defender start/end battalions, manpower, morale — per battle [extract];
+  losses = start − end manpower [derived]; Global Σ losses
+- battle_data/statistics/{num_dead,num_wounded,num_demoralized} — Global | battle casualties —
+  SUM [extract]; Breakdowns: Culture, Country (attacker/defender)
+- num_captured_provinces — Global | provinces captured in battle — SUM [extract]
+- Embedded battle trends (attacker/defender_trend, still_fighting, manpower) — per-battle micro series [extract]
+
+## 10.6 Casualties (casualties/*, cultures/.../casualties_from_wars)
+- Global/National | war casualties — SUM [ready]; Breakdowns: Culture [ready]
+- diplomatic_plays/.../casualties (by culture / by front, attrition vs battle, dead vs wounded) —
+  Global | casualties — SUM [extract]; Breakdowns: Culture, Front, cause (attrition/battle), status (dead/wounded)
+- cumulative cultural casualties_from_wars — National/Global running total per culture [ready]
+
+## 10.7 Invasions / fronts / theaters / naval
+- invasions/database/progress — per invasion [extract]; Global | # active invasions COUNT
+- fronts/database — Global | # active fronts — COUNT [extract]
+- naval_battle_manager / naval_mission_manager — Global | # naval battles/missions — COUNT [extract]
+- civil_war/database: progress, conscription_rate, uprising_states/{score,army,navy,conscript,clout} —
+  per civil war [extract]; Global | # active civil wars COUNT; Breakdowns: Country
+
+===============================================================================
+# 11. DIPLOMACY  (relations, pacts, plays, treaties, blocs)
+===============================================================================
+- relations/database/relations (value) — per pair [extract]; Global AVG relations;
+  Global | # hostile pairs (hostility) COUNT; # truces COUNT; tension AVG/SUM
+- improve_relations / obligation — Global | # obligations outstanding — COUNT [extract]
+- pacts/database: Global | # diplomatic pacts — COUNT [extract]; Breakdowns: action (alliance,
+  defensive_pact, subject, …); liberty_desire AVG per subject pact
+- diplomatic_plays/database: Global | # plays — COUNT [extract]; Breakdowns: type;
+  escalation AVG; materiel_cost_of_war / wage_cost_of_war per participant SUM [extract]
+- diplomatic_actions/database — Global | actions per period — COUNT [extract]; Breakdowns: action
+- diplomatic_demands/database — Global | # demands — COUNT [extract]
+- diplomatic_catalysts/database — Global | catalysts per period — COUNT [extract]; Breakdowns: type
+- treaty_manager/database — Global | # treaties in force — COUNT [extract]; entered/expired per period
+- treaty_article_manager: inputs/quantity per good — Global | treaty-bound goods flow — SUM [extract]; Breakdowns: Goods
+- war_goal_manager/database — Global | # war goals — COUNT [extract]; Breakdowns: type, demand_type
+- interest_manager/database/current_involvement — National | strategic-region involvement [extract]; Breakdowns: StrategicRegion
+
+## 11.1 Power blocs (power_bloc_manager/database)
+- cohesion — per bloc [extract]; Global AVG; Breakdowns: PowerBloc
+- Global | # power blocs — COUNT [extract]; members per bloc COUNT [extract]; Breakdowns: PowerBloc
+- principles / principle_selection_dates — Global | principle adoption per period — COUNT [extract]; Breakdowns: Principle
+
+===============================================================================
+# 12. CULTURE / RELIGION / DEMOGRAPHY  (cultures, cultural_communities)
+===============================================================================
+- cultures/.../current_fervor — per culture [extract]; Global AVG; Breakdowns: Culture
+- casualties_from_wars — per culture cumulative [ready]; Breakdowns: Culture
+- core_states / obsessions / traditions / taboos count — per culture COUNT [extract]
+- has_started_national_awakening / national_awakening — Global | # awakenings active — COUNT [extract]; Breakdowns: Culture
+- migration / potential_migration/spawn_chance — Global | # active culture migrations — COUNT [extract]; Breakdowns: Culture
+- cultural_communities/database: acceptance_delta — per community [extract]; Global AVG acceptance trend;
+  Global | # cultural communities — COUNT [extract]; Breakdowns: Culture, State
+- famine_manager/database: num_births / num_deaths — Global | famine deaths/births — SUM [extract];
+  Global | # active famines COUNT; Breakdowns: State
+- harvest_condition_manager: intensity / duration — Global | # active harvest conditions —
+  COUNT [extract]; AVG intensity; Breakdowns: type (drought/flood/etc.)
+
+===============================================================================
+# 14. TECHNOLOGY  (technology/database)
+===============================================================================
+- acquired_technologies count — National | tech count [ready]; Global AVG & MAX [ready]; %growth
+- research_technology / research_queue — Global | # countries researching X — COUNT [extract]; Breakdowns: Technology
+- progressed_technologies/progress + is_researched — National research progress [extract]
+- currently_spreading_technologies — Global | techs spreading — COUNT [extract]
+- Global | techs first-discovered per period — COUNT [extract]
+- tech lead = National tech count − Global AVG [derived]
+
+===============================================================================
+# 15. RANKINGS  (country_rankings)
+===============================================================================
+- country_rankings/<n>/rank — National | great-power rank over time — [ready-ish] (flat array)
+- prestige / score per ranked country — National [ready]; Breakdowns: Country
+- average_prestige / highest_prestige — Global AVG / MAX [ready]
+- Global | # great powers / major powers (rank threshold) — COUNT [derived]
+
+===============================================================================
+# 16. MISC / LOWER-VALUE (chartable but niche)
+===============================================================================
+- company_charters, country_formations (§8.1/§1 covered)
+- travel_node_manager / travel_connection_manager — Global | # travel nodes/connections — COUNT [extract]
+- theaters/database — Global | # theaters — COUNT [extract]; National per country
+- hq_manager/database — Global/National | # HQs — COUNT [extract]; Breakdowns: type (army/navy)
+- transport_missions / naval_mission_manager — Global | # active missions — COUNT [extract]
+- tasks/* — scheduler internals, NOT chartable (omit entirely).
+- ai/* — AI scratch/scoring state, mostly NOT chartable. Exceptions worth mining:
+  - spending_variables: population_total, population_incorporated, prestige, innovation/max_innovation,
+    income, expenses, goods_production/goods_consumption per good, authority/authority_balance,
+    bureaucracy_income/expenses — National [extract]; Breakdowns: Goods. (These duplicate
+    cleaner sources elsewhere; prefer pop_statistics/budget. Innovation has no other home →
+    worth extracting: National innovation vs max_innovation, utilization ratio.)
+- provinces/* — per-province state/building pointers; only useful as occupancy counts (omit).
+- meta_data/game_date — drives the x-axis; not a metric itself.
+
+===============================================================================
+# 17. CROSS-CUTTING DERIVED METRICS (apply the xforms broadly)
+===============================================================================
+For any SUM/level metric above, these derived variants are each a chart:
+- **% growth** (period-over-period) — esp. GDP, population, prestige, profit, wealth.
+- **per-capita** (÷ population) — GDP, wealth, income, expenses, profit, casualties.
+- **% of total / share** — strata, culture, religion, goods, IG, party, employment status.
+- **ratio pairs** — income÷expenses, unemployed÷workforce, usage÷capacity, occupied÷owned,
+  radicals÷loyalists, salaried÷subsistence, debt÷GDP, profit÷revenue, demoralized÷manpower.
+- **rank / category-rank** — any National scalar → top-X ranking line over time.
+- **global-average overlay** — any National metric → add the world mean as a reference line.
+- **Δ level** — net change (countries formed−annexed, radicals in−out, migration in−out).
+
+===============================================================================
+# APPENDIX — original seed notes (kept verbatim from prior brainstorm)
+===============================================================================
+Veil Damage   → stored as a country variable (see wanted_charts.md §Scalar indicators).
+Great Powers  → see §15 Rankings.
+
+Scope     | Metric                    | Filter
+Global    | Total Population          | All
+National  | Avg Literacy Rate         | Pop Type
+          | Avg Qualifications        | Strata
+          | Avg Wealth                | Interest Group
+          | Avg Standard of Living    | Political Movement
+          | % Loyalists and Radicals  | Culture
+          | Avg Political Strength     | Religion
+          | Avg Food Security         |
+
+Global num countries with each governance principles law       → §7 Laws
+Infamy within global by country                                → §2.1
+Sum weekly expenses within global by country                   → §2.2
+Sum weekly income within global by country                     → §2.2
+Piracy income within global by country                         → weekly_income slot — best
+  (one of the values in budget/weekly_income)                     candidate is pos10 (small,
+                                                                   intermittent) per the Index decode, but UNCONFIRMED. Verify before use.
+Sum weekly expenses within country by source                   → use country_building_budget/expenses (see Index decode)
+Sum weekly income within country by source                     → use country_building_budget/incomes (see Index decode)
+Expenses within country/government goods by building            → §2.2 Breakdowns: BuildingType
+Weekly expenses within country/government goods by building     → §2.2 Breakdowns: BuildingType
+
+## Index decode — DONE (discovery pass 2026-06-26 over indented_gamestate.txt)
+Method: dumped `country_manager/database/<id>/budget/{weekly_expenses,weekly_income}` for many
+countries and matched each array slot, **to the penny**, against the SAME country's
+`budget/country_building_budget/{expenses,incomes}/<category>` subtotals (summed over the
+per-building `values`). Cross-checked on a bureaucracy-heavy country (c1), a constructing
+indebted country (c9), and a no-income-tax country (c4). Both arrays are **fixed-order enums**
+(positions are stable across all countries; 1-indexed below).
+
+### KEY FINDING — the user's hypothesis is only half true
+`country_building_budget` explains the **building-attributable** slots exactly, but **~half of
+each array is country-level (non-building) budget lines that are NOT in country_building_budget**
+(interest, the government-construction transfer, minting, diplomatic, etc.). Example proof: c4
+has `income_taxes = 0` yet large income at slots 4 & 9 → those slots cannot be building taxes.
+So: for "expenses/income **by source**" charts, the **reliable source is `country_building_budget`
+directly** (it's already per-category AND per-building — strictly richer than the array). Use the
+positional array only for the country-level lines the cbb lacks — and those still need the game's
+budget enum (or a wider correlation pass) to label with certainty.
+
+### weekly_expenses — 22 positions
+  pos  label                         confidence / evidence
+  1    flat/policy cost              TENTATIVE — round values (100/500/600/4200), not in cbb, not size-scaled
+  2    government_slaves             inferred (always 0 here — non-slave economy)
+  3    government_goods              CONFIRMED (c1 840.7558, c9 14219.31374 — exact)
+  4    government_wages              CONFIRMED (c9 9465.96957 exact; c1 within building_shipyard wages)
+  5    military_slaves               inferred (always 0 here)
+  6    military_goods                CONFIRMED (c9 7722.13048 exact; c1 empty→0)
+  7    military_wages                CONFIRMED (c1 10580.07209, c9 8500.29872 — exact)
+  8    construction_goods            CONFIRMED (c9 44468.41811 exact; mirrored in income pos8)
+  9    subsidies                     CONFIRMED (c1 1500.02898, c9 426.04986 — exact)
+  10   subventions                   LIKELY (next cbb category; always 0 in samples → can't tie)
+  11   country-level expense (large, universal, size-scaled; loosely tracks debt) — UNIDENTIFIED (interest?)
+  12   country-level expense (large, intermittent) — UNIDENTIFIED
+  13   (always 0)
+  14   country-level expense (size-scaled) — UNIDENTIFIED
+  15   country-level expense (small) — UNIDENTIFIED
+  16   (always 0)
+  17   country-level expense (rare) — UNIDENTIFIED
+  18   country-level expense (rare) — UNIDENTIFIED
+  19   (always 0)
+  20   country-level expense (rare, small) — UNIDENTIFIED
+  21   (always 0)
+  22   country-level expense (intermittent, small) — UNIDENTIFIED
+  NB: cbb `government_share_losses` (c9 ≈ 26.36) did NOT surface at any expense slot — folded/netted.
+
+### weekly_income — 16 positions
+  pos  label                         confidence / evidence
+  1    (always 0)
+  2    income_taxes                  CONFIRMED (c1 13621.62802, c9 25884.50682 — exact)
+  3    poll_taxes                    CONFIRMED (c9 20302.04839 exact; c1 empty→0)
+  4    country-level income (large, universal) — UNIDENTIFIED (NOT income_tax/tariff — c4 proves it)
+  5    dividends_taxes               CONFIRMED (c1 1987.79700 exact; c9 empty→0)
+  6    (always 0)
+  7    (always 0)
+  8    government-construction funding — CONFIRMED (== expense pos8 construction_goods, internal pass-through)
+  9    country-level income (large, universal, size-scaled) — UNIDENTIFIED (minting? aggregate?)
+  10   country-level income (small, intermittent) — TENTATIVE: candidate for **piracy income** (user's Q) / subsidies received — UNCONFIRMED
+  11   government_share_dividends    CONFIRMED (c1 232.34896, c9 366.33139 — exact)
+  12-16 (always 0)
+  NB: cbb `tariffs` could not be located at any slot (c4 tariffs=157.5 surfaced nowhere) — income-side
+  attribution is timing-noisy; chart tariffs from cbb `incomes/tariffs`, not the array.
+
+### Recommendations for extraction
+- "Expenses/income by source" and "…by building" → extract from **country_building_budget**
+  (`expenses/<cat>/values/<building>` and `incomes/<cat>/values/<building>`); gives ExpenseSource,
+  IncomeSource, AND BuildingType breakdowns in one place, no positional guessing.
+- Total weekly income/expense → array totals OR cbb `expense`/`income` (cbb is building-only; the
+  array totals include the country-level lines, so they differ — pick per the chart's intent).
+- The UNIDENTIFIED country-level slots (interest, etc.) are the only thing the array adds over cbb;
+  to label them, do a wider correlation pass (slot vs debt / at-war / gold reserves) or read the
+  game's `budget` enum order. Not worth blocking the building-source charts on.
+- Piracy income: most likely income pos10 (small, intermittent) but UNCONFIRMED — verify before use.

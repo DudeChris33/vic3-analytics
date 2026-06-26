@@ -61,6 +61,8 @@ pub struct CountryRecord {
     pub population_slaves: Option<f64>,
     pub population_slave_workforce: Option<f64>,
     pub slave_sol: Option<f64>,
+    /// `counters.legitimacy` (integer; stored as REAL).
+    pub legitimacy: Option<f64>,
     // Phase 3 (Tier B): budget income/expense line items (line_item, kind, amount).
     pub budget_lines: Vec<(String, &'static str, f64)>,
     // Group 3 rankings, Group 12 tech_count and Group 15 event counts reference
@@ -241,6 +243,8 @@ pub struct StraitRecord {
 /// Per-religion fervor / war casualties (source: `religion.database[*]`).
 #[derive(Debug)]
 pub struct CultureRecord {
+    /// `cultures.database` key = the numeric culture id used by `pop.culture`.
+    pub id: i64,
     pub name: String,
     pub fervor: Option<f64>,
     pub war_casualties: Option<f64>,
@@ -281,12 +285,20 @@ pub struct Globals {
     pub avg_prestige: Option<f64>,
     pub highest_prestige: Option<f64>,
     pub war_count: Option<i64>,
+    /// Count of `war_manager.database` entries with `dead = false` (active wars).
+    pub active_war_count: Option<i64>,
 }
 
 /// Everything we lift out of a single save file.
 pub struct SaveData {
     pub game_date: String, // ISO YYYY-MM-DD
     pub game_year: i32,
+    /// Top-level `playthrough_id` UUID — the campaign's stable, intrinsic identity.
+    pub playthrough_id: String,
+    /// `meta_data.version` (e.g. "1.13.8").
+    pub save_version: Option<String>,
+    /// `meta_data.mods` in load order (last is typically the total-conversion).
+    pub mods: Vec<String>,
     pub countries: Vec<CountryRecord>,
     pub laws: Vec<LawRecord>,
     pub buildings: Vec<BuildingAgg>,
@@ -331,6 +343,9 @@ pub struct SaveData {
 pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
     let mut r = TokenReader::from_slice(data);
     let mut date_raw: Option<i32> = None;
+    let mut playthrough_id: Option<String> = None;
+    let mut save_version: Option<String> = None;
+    let mut mods: Vec<String> = Vec::new();
     let mut countries: Option<Vec<CountryRecord>> = None;
     let mut laws: Option<Vec<LawRecord>> = None;
     let mut buildings: Option<Vec<BuildingAgg>> = None;
@@ -399,6 +414,24 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
             "date" => {
                 if let Some(Token::I32(d)) = value {
                     date_raw = Some(d);
+                }
+            }
+            // Campaign identity: a top-level UUID string, stable across the
+            // playthrough's autosaves. Captured immediately into an owned String
+            // (no `r.next()` while the borrowed token is alive).
+            "playthrough_id" => {
+                if let Some(Token::Quoted(s)) | Some(Token::Unquoted(s)) = value {
+                    playthrough_id = Some(s.to_string());
+                }
+            }
+            // Save header: version + mod list (for campaign self-description/naming).
+            // `extract_meta` consumes the whole `meta_data` object (its `next_entry`
+            // walk eats the closing brace), so no trailing skip_container is needed.
+            "meta_data" => {
+                if let Some(Token::Open) = value {
+                    let (v, m) = extract_meta(&mut r, res)?;
+                    save_version = v;
+                    mods = m;
                 }
             }
             // Both managers are objects with a `database` child. After extracting
@@ -492,8 +525,9 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
             "war_manager" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    let (count, supports) = extract_wars(&mut r, res)?;
+                    let (count, active, supports) = extract_wars(&mut r, res)?;
                     globals.war_count = Some(count);
+                    globals.active_war_count = Some(active);
                     war_supports = supports;
                     r.skip_container()?;
                 }
@@ -679,9 +713,14 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
     let iso_full = dh.iso_8601().to_string(); // e.g. "1195-12-01T00"
     let game_date = iso_full.split('T').next().unwrap_or(&iso_full).to_string();
 
+    let playthrough_id = playthrough_id.context("no top-level `playthrough_id` found")?;
+
     Ok(SaveData {
         game_date,
         game_year: dh.year() as i32,
+        playthrough_id,
+        save_version,
+        mods,
         countries: countries.context("no country_manager.database found")?,
         laws: laws.unwrap_or_default(),
         buildings: buildings.unwrap_or_default(),
@@ -714,6 +753,28 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
         treaty_counts,
         party_counts,
     })
+}
+
+/// Read the `meta_data` header object (reader positioned inside it) and return
+/// `(version, mods)`. `next_entry` consumes the object's closing brace, so the
+/// caller needs no trailing `skip_container`. `mods` is a scalar array (no `=`),
+/// so it is read with `nav::read_string_array`, not `next_entry`.
+fn extract_meta<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<(Option<String>, Vec<String>)>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    let mut version = None;
+    let mut mods = Vec::new();
+    while let Some((key, val)) = nav::next_entry(r, res)? {
+        match (key.as_str(), val) {
+            ("version", Val::Scalar(s, _)) => version = Some(s),
+            ("mods", Val::Object) => mods = nav::read_string_array(r, res)?,
+            (_, Val::Object) => r.skip_container()?,
+            (_, Val::Scalar(..)) => {}
+        }
+    }
+    Ok((version, mods))
 }
 
 /// Join the raw military pieces collected during the pass into per-country rows.
@@ -845,6 +906,10 @@ where
             ("infamy", Val::Scalar(s, _)) => rec.infamy = s.parse().ok(),
             ("merchant_marine_shortage", Val::Scalar(s, _)) => {
                 rec.merchant_marine_shortage = s.parse().ok()
+            }
+            ("counters", Val::Object) => {
+                let m = read_object_scalars(r, res, &["legitimacy"])?;
+                rec.legitimacy = m.get("legitimacy").copied();
             }
             ("gdp", Val::Object) => rec.gdp = read_trend_current(r, res)?,
             ("prestige", Val::Object) => rec.prestige = read_trend_current(r, res)?,
@@ -1833,8 +1898,9 @@ where
     R: std::io::Read,
 {
     let mut out = Vec::new();
-    while let Some((_id, val)) = nav::next_entry(r, res)? {
+    while let Some((id, val)) = nav::next_entry(r, res)? {
         let Val::Object = val else { continue };
+        let cid: i64 = id.parse().unwrap_or(-1);
         let mut name: Option<String> = None;
         let mut fervor: Option<f64> = None;
         let mut casualties: Option<f64> = None;
@@ -1848,7 +1914,7 @@ where
             }
         }
         if let Some(name) = name {
-            out.push(CultureRecord { name, fervor, war_casualties: casualties });
+            out.push(CultureRecord { id: cid, name, fervor, war_casualties: casualties });
         }
     }
     Ok(out)
@@ -1980,21 +2046,24 @@ where
     Ok(out)
 }
 
-/// Iterate `war_manager.database`; return `(war_count, [(country_ref, war_support)])`
-/// over every war participant. Combines the war count (Group 13) with per-country
-/// war support in a single pass.
-fn extract_wars<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<(i64, Vec<(i64, f64)>)>
+/// Iterate `war_manager.database`; return `(war_count, active_count, [(country_ref,
+/// war_support)])` over every war participant. `active_count` counts wars whose
+/// `dead` flag is not set (an over-and-resolved war is marked `dead = true`).
+fn extract_wars<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<(i64, i64, Vec<(i64, f64)>)>
 where
     RES: TokenResolver,
     R: std::io::Read,
 {
     let mut count = 0i64;
+    let mut active = 0i64;
     let mut out = Vec::new();
     while let Some((_id, val)) = nav::next_entry(r, res)? {
         let Val::Object = val else { continue };
         count += 1;
+        let mut dead = false;
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
+                ("dead", Val::Scalar(s, _)) => dead = s == "true",
                 // war_participants is a sequence of *unkeyed* objects; step over its
                 // braces with the raw reader (next_entry would read '{' as a key).
                 ("war_participants", Val::Object) => loop {
@@ -2013,8 +2082,11 @@ where
                 (_, Val::Scalar(..)) => {}
             }
         }
+        if !dead {
+            active += 1;
+        }
     }
-    Ok((count, out))
+    Ok((count, active, out))
 }
 
 /// Tally, per country ref, how many `database` entries reference it through any of

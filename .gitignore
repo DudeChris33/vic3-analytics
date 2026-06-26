@@ -24,3 +24,7 @@ tokens/tokens.json.old
 
 # Vic3 Savegame Files (big)
 *.v3
+
+chris_testing/gamestate.txt
+chris_testing/indented_gamestate.txt
+chris_testing/split_gamestates/

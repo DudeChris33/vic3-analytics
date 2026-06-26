@@ -189,6 +189,35 @@ where
     Ok(out)
 }
 
+/// Read an array of scalar strings (reader positioned just inside it) such as
+/// `meta_data.mods = { "More Autosaves" "Realms of Exether" }`, returning each
+/// top-level quoted/unquoted token and consuming through the matching close.
+/// Nested containers are skipped. Such arrays have no `=`, so `next_entry` would
+/// error on them — this is the scalar-array reader for that case.
+pub fn read_string_array<RES, R>(r: &mut TokenReader<R>, _res: &RES) -> Result<Vec<String>>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    loop {
+        let tok = r.next()?.context("unterminated array")?;
+        match tok {
+            Token::Open => depth += 1,
+            Token::Close => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            Token::Quoted(s) | Token::Unquoted(s) if depth == 0 => out.push(s.to_string()),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// Within the current object, advance into the field named `target`, leaving the
 /// reader positioned inside that field's container. Skips preceding fields.
 pub fn enter<RES, R>(r: &mut TokenReader<R>, res: &RES, target: &str) -> Result<()>
