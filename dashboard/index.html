@@ -52,6 +52,10 @@
   .seg button:disabled { opacity: .38; cursor: not-allowed; }
 
   .chartbox { padding: 16px; }
+  .charttitle { margin-bottom: 10px; }
+  .charttitle:empty { display: none; }
+  .ct-main { font-size: 16px; font-weight: 600; color: var(--text); }
+  .ct-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
   #chartWrap { position: relative; }
   svg { width: 100%; height: auto; display: block; }
   text { fill: var(--muted); font-size: 11px; }
@@ -135,6 +139,10 @@
         <input id="country" list="countryList" placeholder="Search tag…" autocomplete="off">
         <datalist id="countryList"></datalist>
       </div>
+      <div class="ctl" id="marketCtl" style="display:none">
+        <label>Market</label>
+        <select id="market"></select>
+      </div>
       <div class="ctl">
         <label>Frequency</label>
         <select id="freq">
@@ -162,6 +170,7 @@
       </div>
     </div>
     <div class="chartbox">
+      <div class="charttitle" id="chartTitle"></div>
       <div id="chartWrap">
         <div id="chart"><div class="msg">Pick a metric.</div></div>
         <div class="tip" id="tip"></div>
@@ -223,6 +232,8 @@ let chartCache = {};         // chart URL -> payload, so re-viewing a chart is i
 let countryTags = [];        // sorted tag list for the searchable country picker
 let compareMode = false;     // single-line metrics: overlay one line per campaign
 let campaignsList = [];      // [{id,name,...}] from /api/campaigns (compare-mode members)
+let countryName = {};        // tag -> localized name, for the chart title
+let marketList = [];         // [{key,label}] markets for the current campaign (Market scope)
 
 const curMetric = () => metrics[curMetricId];
 
@@ -273,10 +284,12 @@ async function loadMembers() {
   const m = curMetric();
   const single = m.src === "single";
   $("countryCtl").style.display = m.needs_country ? "" : "none";
+  $("marketCtl").style.display = m.needs_market ? "" : "none";
   // "Compare campaigns" is only meaningful for single-line metrics.
   $("compareCtl").style.display = single ? "" : "none";
   if (!single && compareMode) { compareMode = false; $("compareChk").checked = false; }
   if (m.needs_country && !countryTags.length) await loadCountries();
+  if (m.needs_market && !marketList.length) await loadMarkets();
 
   // Compare mode: campaigns ARE the series (reusing the members machinery). All are
   // fetched; un-checking a campaign just hides its line, like any other breakdown.
@@ -319,8 +332,14 @@ async function loadMembers() {
 function syncHiddenFromCheckboxes() {
   hidden = new Set([...$("members").querySelectorAll("input:not(:checked)")].map(i => i.value));
 }
+async function loadMarkets() {
+  marketList = (await api(`/api/members?src=market&campaign=${$("campaign").value}`)).members || [];
+  $("market").innerHTML = marketList.map(mk => `<option value="${mk.key}">${mk.label}</option>`).join("");
+  if (!marketList.some(mk => mk.key === $("market").value)) $("market").value = marketList[0] ? marketList[0].key : "";
+}
 async function loadCountries() {
   const list = (await api(`/api/members?src=country&campaign=${$("campaign").value}`)).members || [];
+  countryName = {}; list.forEach(c => countryName[c.key] = c.label);
   countryTags = list.map(c => c.key).sort((a, b) => a.localeCompare(b));   // alphabetical
   $("countryList").innerHTML = countryTags.map(t => `<option value="${t}">`).join("");
   if (!countryTags.includes($("country").value)) $("country").value = countryTags[0] || "";
@@ -343,6 +362,28 @@ function syncChartTypes() {
 function showMsg(text, isError) {
   $("chart").innerHTML = `<div class="msg${isError ? " error" : ""}">${text}</div>`;
   $("legend").innerHTML = ""; $("tip").style.display = "none"; lastData = null;
+  $("chartTitle").innerHTML = "";
+}
+// Descriptive title above the chart: the metric label, plus a context line
+// (group + campaign/comparison + country + frequency).
+function updateChartTitle() {
+  const t = $("chartTitle"), m = curMetric();
+  if (!m || !lastData) { t.innerHTML = ""; return; }
+  const single = m.src === "single";
+  const ctx = [];
+  if (single && compareMode) {
+    ctx.push("across campaigns");
+  } else {
+    const c = campaignsList.find(c => String(c.id) === $("campaign").value);
+    if (c) ctx.push(c.name || ("campaign " + c.id));
+  }
+  if (m.needs_country && $("country").value) ctx.push(countryName[$("country").value] || $("country").value);
+  if (m.needs_market && $("market").value) {
+    const mk = marketList.find(x => x.key === $("market").value);
+    ctx.push(mk ? mk.label : ("Market " + $("market").value));
+  }
+  ctx.push({ monthly: "monthly", yearly: "yearly", "5yearly": "5-yearly" }[$("freq").value] || $("freq").value);
+  t.innerHTML = `<div class="ct-main">${m.label}</div><div class="ct-sub">${m.group} · ${ctx.join(" · ")}</div>`;
 }
 function visibleSeries() {
   if (!lastData) return [];
@@ -368,10 +409,12 @@ async function render() {
     const members = single ? [] : allMemberKeys;
     if (!single && !members.length) { showMsg("No series for this metric."); return; }
     if (m.needs_country && !$("country").value) { showMsg("Select a country."); return; }
+    if (m.needs_market && !$("market").value) { showMsg("Select a market."); return; }
     url = `/api/chart?metric=${encodeURIComponent(m.id)}`
       + `&members=${members.map(encodeURIComponent).join(",")}`
       + `&freq=${$("freq").value}&campaign=${$("campaign").value}`;
     if (m.needs_country) url += `&country=${encodeURIComponent($("country").value)}`;
+    if (m.needs_market) url += `&market=${encodeURIComponent($("market").value)}`;
   }
 
   let data = chartCache[url];
@@ -411,6 +454,7 @@ function applyTopN() {
 
 function draw() {
   if (!lastData) return;
+  updateChartTitle();
   const host = $("chart"); host.innerHTML = "";
   const vis = visibleSeries();
   if (!vis.length) { host.innerHTML = '<div class="msg">All series hidden.</div>'; drawLegend(); return; }
@@ -582,8 +626,9 @@ function currentState() {
     // In compare mode `members` carries the selected campaign ids (same field, reused).
     members: (inCompare || (m && !single)) ? selectedMembers() : [],
     compare: inCompare ? "1" : "",
-    // Only carry a country for metrics that actually use one (else it lingers in the URL).
+    // Only carry a country/market for metrics that actually use one (else it lingers in the URL).
     country: (m && m.needs_country) ? ($("country").value || "") : "",
+    market: (m && m.needs_market) ? ($("market").value || "") : "",
     freq: $("freq").value,
     campaign: $("campaign").value,
     chart: chartType,
@@ -592,7 +637,7 @@ function currentState() {
 function writeHash() {
   const s = currentState();
   const p = new URLSearchParams({ metric: s.metric || "", members: s.members.join(","),
-    compare: s.compare, country: s.country, freq: s.freq, campaign: s.campaign, chart: s.chart });
+    compare: s.compare, country: s.country, market: s.market, freq: s.freq, campaign: s.campaign, chart: s.chart });
   history.replaceState(null, "", "#" + p.toString());
 }
 function readHash() {
@@ -600,8 +645,8 @@ function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   if (!p.get("metric")) return null;
   return { metric: p.get("metric"), members: (p.get("members") || "").split(",").filter(Boolean),
-    compare: p.get("compare") || "", country: p.get("country") || "", freq: p.get("freq") || "monthly",
-    campaign: p.get("campaign") || "", chart: p.get("chart") || "line" };
+    compare: p.get("compare") || "", country: p.get("country") || "", market: p.get("market") || "",
+    freq: p.get("freq") || "monthly", campaign: p.get("campaign") || "", chart: p.get("chart") || "line" };
 }
 
 // Apply a saved/linked state. Falls back gracefully when a referenced metric,
@@ -618,6 +663,7 @@ async function applyState(s) {
   await loadMembers();
   $("freq").value = s.freq || "monthly";
   if (s.country && countryTags.includes(s.country)) $("country").value = s.country;
+  if (s.market && marketList.some(mk => mk.key === s.market)) $("market").value = s.market;
   // Restore the saved visible set as checkbox state; "All lines" so render() respects it.
   if (s.members && s.members.length) {
     $("topn").value = "0";
@@ -677,7 +723,8 @@ async function init() {
 
   // events
   $("search").addEventListener("input", renderCatalog);
-  $("campaign").addEventListener("change", async () => { countryTags = []; $("country").value = ""; await loadMembers(); render(); });
+  $("campaign").addEventListener("change", async () => { countryTags = []; $("country").value = ""; marketList = []; await loadMembers(); render(); });
+  $("market").addEventListener("change", render);
   $("freq").addEventListener("change", render);
   $("compareChk").addEventListener("change", async () => {
     compareMode = $("compareChk").checked;

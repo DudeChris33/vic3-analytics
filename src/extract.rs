@@ -78,6 +78,10 @@ pub struct CountryRecord {
     /// (weekly flow; their difference is the net radicalization rate).
     pub radicals_increase: Option<f64>,
     pub radicals_decrease: Option<f64>,
+    /// Economic market: `market` (the market's id) and `market_capital` (capital
+    /// country ref, resolved to a country_id at load). Used for per-market rollups.
+    pub market_id: Option<i64>,
+    pub market_capital_ref: Option<i64>,
     // Phase 3 (Tier B): budget income/expense line items (line_item, kind, amount).
     pub budget_lines: Vec<(String, &'static str, f64)>,
     /// Budget spend per building, `(building_code, kind, amount)`, summed across
@@ -1024,6 +1028,8 @@ where
         match (key.as_str(), val) {
             ("definition", Val::Scalar(s, _)) => rec.tag = s,
             ("is_main_tag", Val::Scalar(s, _)) => rec.is_main = s == "true",
+            ("market", Val::Scalar(s, _)) => rec.market_id = s.parse().ok(),
+            ("market_capital", Val::Scalar(s, _)) => rec.market_capital_ref = s.parse().ok(),
             ("government", Val::Scalar(s, _)) => rec.government = Some(s),
             ("country_type", Val::Scalar(s, _)) => rec.country_type = Some(s),
             ("infamy", Val::Scalar(s, _)) => rec.infamy = s.parse().ok(),

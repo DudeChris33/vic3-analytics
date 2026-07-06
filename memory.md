@@ -3,6 +3,21 @@
 _Hygiene: max 5 bullets per section. Outcomes over narrative. Archive when resolved._
 
 ## Current Focus
+- **PRODUCTION CHART VARIANTS + MARKET SCOPE DONE (2026-07-06).** 7 new metrics over
+  `fact_building_output`: value at **base price**, value at **world market price** (new per-metric
+  `join` field via `mj(...)` helper → joins `fact_market_price mp`, expr `SUM(f.output*mp.price)`), and
+  raw **quantity** (`SUM(f.output)`), across Global / National / new **`Scope::Market`**. Market scope
+  rolls up `fact_state → fact_country.market_id` (new extracted country fields `market`/`market_capital`;
+  `fact_country.market_id`/`market_capital_id` via MIGRATIONS). Market picker (`/api/members?src=market`)
+  labels each market by its **largest-economy member country** (the `market_capital` ref resolves
+  inconsistently) and sorts biggest-first; frontend mirrors the country picker (`needs_market`, `#market`
+  select, `market` URL param). Verified: containment holds (national⊆market⊆global), implied price ≈ base.
+  **Full fresh reload** (input_saves changed: campaign_1 saves deleted → dropped per user; campaign_2
+  renamed + new campaign_3 → 1743 saves, 2 campaigns; old DB at `analysis.db.pre_market_bak`) + `popstrata`
+  per campaign. **Gotcha fixed:** a Rust string `\` line-continuation ate the space → `f.state_idJOIN` SQL
+  error; keep a space before the backslash. **Toolchain:** MSVC BuildTools vanished mid-session, reinstalled
+  via winget (VCTools); if bare `cargo build` picks Git's coreutils `link.exe`, build via
+  `vcvars64.bat && cargo build`. See planning/done/production_chart_variants.md.
 - **COMPARE-CAMPAIGNS OVERLAY DONE (2026-07-03).** Opt-in: single-line metrics (`series_src()=="single"`
   = Global+None, e.g. Population) get a "Compare" checkbox that plots one line per campaign. Reverses the
   deliberate single-campaign design (flagged; CLAUDE.md updated) but **narrowly** — multi-series metrics

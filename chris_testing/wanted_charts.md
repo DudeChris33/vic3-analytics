@@ -18,6 +18,15 @@ Each chart maps onto one dashboard `Metric{ scope, brk, table, expr, xform }`
   - **National** — one series per country. By default *all* countries are charted, with
     these filters available: **tag / country**, **country rank**, **rank-within-category
     (top-X at any given time)**. A **global-average overlay line** is an optional toggle.
+  - **Market** — like National, but the unit is an **economic market** (a group of countries
+    sharing a market, labeled by its capital country). Pick one market; its member states'
+    facts roll up via `fact_state → fact_country.market_id`. NOTE: the save stores only a
+    single **world** price per good (no per-market local prices), so any "market price"
+    valuation uses that world price.
+
+- **Compare campaigns** (dashboard feature, not a separate chart): any single-line metric
+  (Global scope, no breakdown) offers an opt-in toggle to plot **one line per campaign**
+  instead of one world line — for cross-playthrough comparison, aligned on calendar date.
 
 - **Breakdown** (`brk`) — splits one metric into multiple series. Where a metric lists
   "Breakdowns: …", each named dimension is a separate chart variant:
@@ -79,6 +88,12 @@ Each chart maps onto one dashboard `Metric{ scope, brk, table, expr, xform }`
 - `[derived]` Price — % difference from base price, per goods type
 - `[extract]` Buy orders, per goods type
 - `[extract]` Sell orders, per goods type
+
+### Production  — one series per goods type (over `fact_building_output`)
+Production of a good = Σ over all buildings of that good's `output_goods` quantity, valued three ways:
+- `[ready]`   Production value by good — **base price** (Σ output × goods base price)
+- `[ready]`   Production value by good — **world market price** (Σ output × current market price)
+- `[ready]`   Production quantity by good (Σ output; unweighted)
 
 ### World counters
 - `[ready]`   Number of living countries (`counters/num_countries`)
@@ -171,3 +186,20 @@ Each chart maps onto one dashboard `Metric{ scope, brk, table, expr, xform }`
 ### Companies  — one series per company within the country
 - `[extract]` Cumulative profit, per company
 - `[extract]` Number of buildings owned, per company
+
+### Production  — one series per goods type (this country's states, via `fact_state`)
+- `[ready]`   Production value by good — base price
+- `[ready]`   Production value by good — world market price
+- `[ready]`   Production quantity by good
+
+---
+
+## 3. Market charts (one series per goods type; pick one economic market, labeled by capital country)
+
+Aggregates the selected market's member states via `fact_state → fact_country.market_id`.
+"Market price" valuation uses the single world price (no per-market local price exists in the save).
+
+### Production  — one series per goods type
+- `[ready]`   Production value by good — base price
+- `[ready]`   Production value by good — world market price
+- `[ready]`   Production quantity by good

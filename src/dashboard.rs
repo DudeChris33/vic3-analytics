@@ -91,6 +91,8 @@ enum Brk {
 enum Scope {
     Global,
     National,
+    /// Charts one selected economic market (rollup via fact_state → fact_country.market_id).
+    Market,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +112,9 @@ struct Metric {
     table: &'static str,
     expr: &'static str,
     xform: Xform,
+    /// Extra per-metric JOIN appended in `keyed_chart` (empty for most). Used e.g. to
+    /// bring in `fact_market_price mp` so `expr` can value output at the world price.
+    join: &'static str,
 }
 
 impl Metric {
@@ -137,12 +142,17 @@ impl Metric {
             Brk::None => match self.scope {
                 Scope::Global => "single",
                 Scope::National => "country",
+                Scope::Market => "market",
             },
         }
     }
     /// A `National` metric broken down charts a single chosen country.
     fn needs_country(&self) -> bool {
         self.scope == Scope::National && self.brk != Brk::None
+    }
+    /// A `Market` metric charts a single chosen market.
+    fn needs_market(&self) -> bool {
+        self.scope == Scope::Market
     }
     /// Whether stacked-area / bar charts are meaningful: additive quantities only.
     /// `Cols` breakdowns (strata/employment populations) are additive; otherwise the
@@ -191,7 +201,21 @@ fn catalog() -> &'static [Metric] {
         expr: &'static str,
         xform: Xform,
     ) -> Metric {
-        Metric { id, label, group, scope, brk, table, expr, xform }
+        Metric { id, label, group, scope, brk, table, expr, xform, join: "" }
+    }
+    /// Like `m`, but with an extra JOIN the `expr` can reference (e.g. `fact_market_price mp`).
+    const fn mj(
+        id: &'static str,
+        label: &'static str,
+        group: &'static str,
+        scope: Scope,
+        brk: Brk,
+        table: &'static str,
+        expr: &'static str,
+        xform: Xform,
+        join: &'static str,
+    ) -> Metric {
+        Metric { id, label, group, scope, brk, table, expr, xform, join }
     }
     static CATALOG: &[Metric] = &[
         // ─────────────── GLOBAL ───────────────
@@ -282,10 +306,20 @@ fn catalog() -> &'static [Metric] {
         m("g_wealth_strata", "Wealth by strata", "Global · Wealth", Global, Strata, "fact_pop", "SUM(f.wealth*f.pop_size)", Flat),
         // World market
         m("g_price_goods", "Goods price", "Global · World market", Global, Goods, "fact_market_price", "AVG(f.price)", Flat),
-        // Production value by good = Σ(output quantity × base price). base_price comes from
-        // the dim_goods join added for Brk::Goods; National rolls up per-state via fact_state.
-        m("g_production_value_goods", "Production value by good", "Global · Production", Global, Goods, "fact_building_output", "SUM(f.output * g.base_price)", Flat),
-        m("n_production_value_goods", "Production value by good", "National · Production", National, Goods, "fact_building_output", "SUM(f.output * g.base_price)", Flat),
+        // ── Production by good (over fact_building_output) ──
+        // Three valuations — base price (dim_goods.base_price via the auto Brk::Goods join),
+        // world market price (fact_market_price mp, brought in by `mj`'s join), and raw
+        // quantity — across Global (world sum), National (one country via fact_state), and
+        // Market (one economic market via fact_state → fact_country.market_id).
+        m("g_production_value_goods", "Production value by good (base price)", "Global · Production", Global, Goods, "fact_building_output", "SUM(f.output * g.base_price)", Flat),
+        mj("g_production_value_goods_market", "Production value by good (market price)", "Global · Production", Global, Goods, "fact_building_output", "SUM(f.output * mp.price)", Flat, " JOIN fact_market_price mp ON mp.snapshot_id = f.snapshot_id AND mp.goods_id = f.goods_id"),
+        m("g_production_qty_goods", "Production quantity by good", "Global · Production", Global, Goods, "fact_building_output", "SUM(f.output)", Flat),
+        m("n_production_value_goods", "Production value by good (base price)", "National · Production", National, Goods, "fact_building_output", "SUM(f.output * g.base_price)", Flat),
+        mj("n_production_value_goods_market", "Production value by good (market price)", "National · Production", National, Goods, "fact_building_output", "SUM(f.output * mp.price)", Flat, " JOIN fact_market_price mp ON mp.snapshot_id = f.snapshot_id AND mp.goods_id = f.goods_id"),
+        m("n_production_qty_goods", "Production quantity by good", "National · Production", National, Goods, "fact_building_output", "SUM(f.output)", Flat),
+        m("m_production_value_goods", "Production value by good (base price)", "Market · Production", Market, Goods, "fact_building_output", "SUM(f.output * g.base_price)", Flat),
+        mj("m_production_value_goods_market", "Production value by good (market price)", "Market · Production", Market, Goods, "fact_building_output", "SUM(f.output * mp.price)", Flat, " JOIN fact_market_price mp ON mp.snapshot_id = f.snapshot_id AND mp.goods_id = f.goods_id"),
+        m("m_production_qty_goods", "Production quantity by good", "Market · Production", Market, Goods, "fact_building_output", "SUM(f.output)", Flat),
         // Companies (one series per company type, across all companies world-wide)
         m("g_company_profit", "Company profit", "Global · Companies", Global, Company, "fact_company_detail", "SUM(f.cumulative_profit)", Flat),
         m("g_company_buildings", "Company buildings owned", "Global · Companies", Global, Company, "fact_company_detail", "SUM(f.building_count)", Flat),
@@ -536,6 +570,7 @@ fn api_metrics() -> Value {
                 "scope": if m.scope == Scope::Global { "global" } else { "national" },
                 "src": m.series_src(),
                 "needs_country": m.needs_country(),
+                "needs_market": m.needs_market(),
                 "stackable": m.stackable(),
             });
             if let Some(cols) = m.cols() {
@@ -589,6 +624,22 @@ fn api_members(conn: &Connection, params: &[(String, String)]) -> Result<Value> 
              JOIN snapshots s ON s.snapshot_id = f.snapshot_id
              JOIN dim_country d ON d.country_id = f.country_id
              WHERE s.campaign_id = ? GROUP BY d.tag ORDER BY MAX(f.gdp) DESC NULLS LAST"
+        }
+        // Economic markets, labeled by their largest-economy member country (the stored
+        // market_capital ref resolves inconsistently). Ordered biggest-market-first.
+        "market" => {
+            "SELECT k, label FROM (
+                SELECT CAST(fc.market_id AS TEXT) AS k,
+                       COALESCE(l.name, d.tag, 'Market ' || fc.market_id) AS label,
+                       COUNT(*) OVER (PARTITION BY fc.market_id) AS members,
+                       ROW_NUMBER() OVER (PARTITION BY fc.market_id ORDER BY fc.gdp DESC) AS rn
+                FROM (SELECT market_id, country_id, MAX(gdp) AS gdp
+                      FROM fact_country f2 JOIN snapshots s2 ON s2.snapshot_id = f2.snapshot_id
+                      WHERE s2.campaign_id = ? AND f2.market_id IS NOT NULL
+                      GROUP BY market_id, country_id) fc
+                JOIN dim_country d ON d.country_id = fc.country_id
+                LEFT JOIN dim_loc l ON l.key = d.tag)
+             WHERE rn = 1 ORDER BY members DESC, CAST(k AS INTEGER)"
         }
         "pop_type" => {
             "SELECT DISTINCT f.pop_type, f.pop_type FROM fact_pop f
@@ -693,6 +744,7 @@ fn api_chart(conn: &Connection, params: &[(String, String)]) -> Result<Value> {
     let members: Vec<&str> =
         get(params, "members").unwrap_or("").split(',').filter(|s| !s.is_empty()).collect();
     let country = get(params, "country").unwrap_or("");
+    let market = get(params, "market").unwrap_or("");
     let compare = get(params, "compare").unwrap_or("");
 
     // Per-bucket representative snapshot: the latest snapshot in each bucket. All
@@ -716,7 +768,7 @@ fn api_chart(conn: &Connection, params: &[(String, String)]) -> Result<Value> {
     } else if let Brk::Cols(cols) = metric.brk {
         cols_chart(conn, metric, cols, &rep, campaign, &members, country)?
     } else {
-        keyed_chart(conn, metric, &rep, campaign, &members, country)?
+        keyed_chart(conn, metric, &rep, campaign, &members, country, market)?
     };
 
     let series: Vec<Value> = series
@@ -899,6 +951,7 @@ fn keyed_chart(
     campaign: i64,
     members: &[&str],
     country: &str,
+    market: &str,
 ) -> Result<(Vec<String>, Vec<Series>)> {
     let mut binds: Vec<String> = vec![campaign.to_string()];
     let mut joins = String::new();
@@ -983,6 +1036,15 @@ fn keyed_chart(
                 wheres.push("fs.country_id = (SELECT country_id FROM dim_country WHERE tag = ?)".into());
                 binds.push(country.to_string());
             }
+            // Market breakdown charts one economic market: state → country → market_id.
+            if scope == Scope::Market {
+                joins.push_str(
+                    " JOIN fact_state fs ON fs.snapshot_id = f.snapshot_id AND fs.state_id = f.state_id \
+                      JOIN fact_country fc ON fc.snapshot_id = f.snapshot_id AND fc.country_id = fs.country_id",
+                );
+                wheres.push("fc.market_id = ?".into());
+                binds.push(market.to_string());
+            }
             if !members.is_empty() {
                 wheres.push(format!("{kcol} IN ({})", placeholders(members.len())));
                 binds.extend(members.iter().map(|s| s.to_string()));
@@ -991,6 +1053,8 @@ fn keyed_chart(
         }
     };
 
+    // Extra per-metric join (e.g. fact_market_price for market-price valuation).
+    joins.push_str(metric.join);
     let where_sql = if wheres.is_empty() { String::new() } else { format!("WHERE {}", wheres.join(" AND ")) };
     let sql = format!(
         "SELECT rep.b AS bucket, {key_expr} AS k, {expr} AS val

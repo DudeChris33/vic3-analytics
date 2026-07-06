@@ -41,6 +41,9 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE dim_goods ADD COLUMN name TEXT",
     "ALTER TABLE dim_goods ADD COLUMN category TEXT",
     "ALTER TABLE dim_goods ADD COLUMN base_price REAL",  // goods `cost` (production-value weighting)
+    // Economic-market membership, for per-market production rollups.
+    "ALTER TABLE fact_country ADD COLUMN market_id INTEGER",          // country.market
+    "ALTER TABLE fact_country ADD COLUMN market_capital_id INTEGER",  // resolved capital country_id
 ];
 
 pub struct Db {
@@ -320,11 +323,13 @@ impl Db {
                      infamy, merchant_marine_shortage, gov_cash_reserves, building_income,
                      building_expense, military_pol_strength, pop_eligible_voters,
                      population_slaves, population_slave_workforce, slave_sol, legitimacy,
-                     country_type, radicals_increase, radicals_decrease)
+                     country_type, radicals_increase, radicals_decrease,
+                     market_id, market_capital_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
                      ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42,
-                     ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52, ?53, ?54, ?55, ?56)",
+                     ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52, ?53, ?54, ?55, ?56,
+                     ?57, ?58)",
             )?;
             let as_int = |v: Option<f64>| v.map(|x| x.round() as i64);
             for (country_id, c) in &resolved {
@@ -337,6 +342,9 @@ impl Db {
                 let mil_strength = milstr_by_country.get(&country_id).copied();
                 let (ranking_score, ranking_prestige) =
                     ranking_by_country.get(&country_id).copied().unwrap_or((None, None));
+                // Resolve the market's capital country ref to a country_id (for labels).
+                let market_capital_id =
+                    c.market_capital_ref.and_then(|r| ref_to_id.get(&r).copied());
                 ins.execute(params![
                     snapshot_id,
                     country_id,
@@ -397,6 +405,8 @@ impl Db {
                     c.country_type,
                     c.radicals_increase,
                     c.radicals_decrease,
+                    c.market_id,
+                    market_capital_id,
                 ])?;
                 written += 1;
             }
