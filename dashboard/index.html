@@ -41,8 +41,9 @@
              padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .ctl { display: flex; flex-direction: column; gap: 4px; }
   .ctl label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-  select { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+  select, #country { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
            border-radius: 6px; padding: 6px 9px; font-size: 13px; min-width: 120px; }
+  #country { width: 140px; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .seg button { background: var(--panel2); color: var(--text); border: none; padding: 6px 13px;
                 font-size: 13px; cursor: pointer; border-left: 1px solid var(--line); }
@@ -59,10 +60,15 @@
   .tip { position: absolute; pointer-events: none; background: #0b1118ee; border: 1px solid var(--line);
          border-radius: 7px; padding: 8px 10px; font-size: 12px; min-width: 120px; display: none;
          box-shadow: 0 4px 16px #0008; z-index: 5; }
-  .tip b { display: block; margin-bottom: 4px; color: var(--text); }
+  .tip b { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--text);
+           border-bottom: 1px solid var(--line); padding-bottom: 5px; }
+  .tip b i { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+  .tip b span { margin-left: auto; padding-left: 14px; }
+  .tipdate { color: var(--muted); font-size: 11px; margin: 4px 0 5px; }
   .tip .row { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); }
   .tip .row i { width: 9px; height: 9px; border-radius: 2px; flex: none; }
-  .tip .row span { margin-left: auto; color: var(--text); }
+  .tip .row span { margin-left: auto; padding-left: 14px; color: var(--text); }
+  .tip .row.hot { color: var(--text); font-weight: 600; }
 
   .legend { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 16px 16px; font-size: 12px; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none;
@@ -125,15 +131,34 @@
         </div>
       </div>
       <div class="ctl" id="countryCtl" style="display:none">
-        <label>Country</label><select id="country"></select>
+        <label>Country</label>
+        <input id="country" list="countryList" placeholder="Search tag…" autocomplete="off">
+        <datalist id="countryList"></datalist>
       </div>
       <div class="ctl">
         <label>Frequency</label>
         <select id="freq">
-          <option value="monthly">Monthly</option>
-          <option value="yearly" selected>Yearly</option>
+          <option value="monthly" selected>Monthly</option>
+          <option value="yearly">Yearly</option>
           <option value="5yearly">5-Yearly</option>
         </select>
+      </div>
+      <div class="ctl">
+        <label>Show</label>
+        <select id="topn" title="Show only series that reached the top N at any point in time">
+          <option value="0" selected>All lines</option>
+          <option value="3">Top 3</option>
+          <option value="5">Top 5</option>
+          <option value="10">Top 10</option>
+          <option value="20">Top 20</option>
+        </select>
+      </div>
+      <div class="ctl" id="compareCtl" style="display:none" title="Overlay each campaign as its own line (single-line metrics only)">
+        <label>Compare</label>
+        <div style="display:flex; align-items:center; gap:6px; height:32px;">
+          <input type="checkbox" id="compareChk" style="margin:0;">
+          <span style="font-size:13px; color:var(--text);">Campaigns</span>
+        </div>
       </div>
     </div>
     <div class="chartbox">
@@ -190,9 +215,14 @@ let groups = [];            // [{label, items:[descriptor]}] preserving catalog 
 let memberLabel = {};       // key -> friendly label
 let curMetricId = null;
 let chartType = "line";
-let hidden = new Set();      // legend-toggled-off series keys
+let hidden = new Set();      // series keys hidden from view (deselected / not top-N)
 let lastData = null;         // last /api/chart payload, for hover + redraw on toggle
 let suppress = false;        // true while applying state programmatically
+let allMemberKeys = [];      // every series key for the current metric (all fetched)
+let chartCache = {};         // chart URL -> payload, so re-viewing a chart is instant
+let countryTags = [];        // sorted tag list for the searchable country picker
+let compareMode = false;     // single-line metrics: overlay one line per campaign
+let campaignsList = [];      // [{id,name,...}] from /api/campaigns (compare-mode members)
 
 const curMetric = () => metrics[curMetricId];
 
@@ -241,12 +271,32 @@ function selectedMembers() {
 // metric: a single Global line (no picker), inline columns, or /api/members.
 async function loadMembers() {
   const m = curMetric();
+  const single = m.src === "single";
   $("countryCtl").style.display = m.needs_country ? "" : "none";
-  if (m.needs_country && !$("country").options.length) await loadCountries();
+  // "Compare campaigns" is only meaningful for single-line metrics.
+  $("compareCtl").style.display = single ? "" : "none";
+  if (!single && compareMode) { compareMode = false; $("compareChk").checked = false; }
+  if (m.needs_country && !countryTags.length) await loadCountries();
 
-  if (m.src === "single") {
+  // Compare mode: campaigns ARE the series (reusing the members machinery). All are
+  // fetched; un-checking a campaign just hides its line, like any other breakdown.
+  if (single && compareMode) {
+    $("memTitle").textContent = "Campaigns";
+    memberLabel = {};
+    campaignsList.forEach(c => memberLabel[String(c.id)] = c.name || ("campaign " + c.id));
+    allMemberKeys = campaignsList.map(c => String(c.id));
+    hidden = new Set();
+    $("members").innerHTML = campaignsList.length
+      ? campaignsList.map(c =>
+          `<label><input type="checkbox" value="${c.id}" checked>${memberLabel[String(c.id)]}</label>`).join("")
+      : '<div class="views-empty">No campaigns.</div>';
+    return;
+  }
+  if (single) {
     $("memTitle").textContent = "Series";
     memberLabel = { Global: "World" };
+    allMemberKeys = [];
+    hidden = new Set();
     $("members").innerHTML = '<div class="views-empty">World total — no series to pick.</div>';
     return;
   }
@@ -254,17 +304,26 @@ async function loadMembers() {
     : (await api(`/api/members?src=${m.src}&campaign=${$("campaign").value}`)).members || [];
   memberLabel = {};
   members.forEach(x => memberLabel[x.key] = x.label);
+  allMemberKeys = members.map(x => x.key);
+  hidden = new Set();   // all lines visible by default
   $("memTitle").textContent = ({ country: "Countries", pop_type: "Pop types", religion: "Religions",
     goods: "Goods", culture_name: "Cultures", cols: "Series" }[m.src]) || "Series";
-  const pre = m.src === "cols" ? members.length : DEFAULT_MEMBERS;
+  // All lines are fetched and selected; un-checking a box just hides that line
+  // (no refetch). The Top-N control narrows visibility the same way.
   $("members").innerHTML = members.length
-    ? members.map((x, i) =>
-        `<label><input type="checkbox" value="${x.key}" ${i < pre ? "checked" : ""}>${x.label}</label>`).join("")
+    ? members.map(x =>
+        `<label><input type="checkbox" value="${x.key}" checked>${x.label}</label>`).join("")
     : '<div class="views-empty">No members.</div>';
+}
+// Visibility is driven by the checkboxes: an un-checked box hides its line.
+function syncHiddenFromCheckboxes() {
+  hidden = new Set([...$("members").querySelectorAll("input:not(:checked)")].map(i => i.value));
 }
 async function loadCountries() {
   const list = (await api(`/api/members?src=country&campaign=${$("campaign").value}`)).members || [];
-  $("country").innerHTML = list.map(c => `<option value="${c.key}">${c.label}</option>`).join("");
+  countryTags = list.map(c => c.key).sort((a, b) => a.localeCompare(b));   // alphabetical
+  $("countryList").innerHTML = countryTags.map(t => `<option value="${t}">`).join("");
+  if (!countryTags.includes($("country").value)) $("country").value = countryTags[0] || "";
 }
 
 // ─────────────────────────── chart-type segmented ──────────────────────────
@@ -296,22 +355,58 @@ async function render() {
   const m = curMetric();
   if (!m) return;
   writeHash();
-  const members = m.src === "single" ? [] : selectedMembers();
-  if (m.src !== "single" && !members.length) { showMsg("Select at least one series."); return; }
-  if (m.needs_country && !$("country").value) { showMsg("Select a country."); return; }
+  const single = m.src === "single";
+  const inCompare = single && compareMode;
+  // Always fetch every line; visibility is handled client-side (checkboxes / Top-N).
+  let url;
+  if (inCompare) {
+    if (!allMemberKeys.length) { showMsg("No campaigns to compare."); return; }
+    url = `/api/chart?metric=${encodeURIComponent(m.id)}`
+      + `&compare=campaigns&campaigns=${allMemberKeys.map(encodeURIComponent).join(",")}`
+      + `&freq=${$("freq").value}`;
+  } else {
+    const members = single ? [] : allMemberKeys;
+    if (!single && !members.length) { showMsg("No series for this metric."); return; }
+    if (m.needs_country && !$("country").value) { showMsg("Select a country."); return; }
+    url = `/api/chart?metric=${encodeURIComponent(m.id)}`
+      + `&members=${members.map(encodeURIComponent).join(",")}`
+      + `&freq=${$("freq").value}&campaign=${$("campaign").value}`;
+    if (m.needs_country) url += `&country=${encodeURIComponent($("country").value)}`;
+  }
 
-  let url = `/api/chart?metric=${encodeURIComponent(m.id)}`
-    + `&members=${members.map(encodeURIComponent).join(",")}`
-    + `&freq=${$("freq").value}&campaign=${$("campaign").value}`;
-  if (m.needs_country) url += `&country=${encodeURIComponent($("country").value)}`;
-
-  showMsg("Loading…");
-  const data = await api(url);
-  if (data.error) { showMsg(data.error, true); return; }
+  let data = chartCache[url];
+  if (!data) {
+    showMsg("Loading…");
+    data = await api(url);
+    if (data.error) { showMsg(data.error, true); return; }
+    chartCache[url] = data;
+  }
   if (!data.series || !data.series.length) { showMsg("No data for this selection."); return; }
   lastData = data;
-  hidden = new Set([...hidden].filter(k => data.series.some(s => s.key === k)));
+  applyTopN();   // sets `hidden` from the Top-N control (no-op when "All lines")
   draw();
+}
+
+// Top-N: show only series that reached the top N at ANY time bucket (so the count
+// shown is usually > N). "All lines" (0) clears the filter. Drives the checkboxes,
+// which are the single source of truth for visibility.
+function applyTopN() {
+  if (!lastData) return;
+  const n = +$("topn").value || 0;
+  if (n > 0) {
+    const keep = new Set();
+    lastData.dates.forEach((_, i) => {
+      lastData.series
+        .map(s => ({ k: s.key, v: s.values[i] }))
+        .filter(o => o.v != null)
+        .sort((a, b) => b.v - a.v)
+        .slice(0, n)
+        .forEach(o => keep.add(o.k));
+    });
+    $("members").querySelectorAll("input").forEach(b => b.checked = keep.has(b.value));
+  }
+  // n === 0 ("All lines") leaves the checkboxes as-is (default-all or restored).
+  syncHiddenFromCheckboxes();
 }
 
 function draw() {
@@ -421,19 +516,35 @@ function attachHover(svg, ctx) {
   overlay.addEventListener("mousemove", ev => {
     const r = svg.getBoundingClientRect();
     const sx = (ev.clientX - r.left) * W / r.width;          // cursor in viewBox units
+    const sy = (ev.clientY - r.top) * H / r.height;          // cursor y in viewBox units
     let i = Math.round((sx - P.l) / (W - P.l - P.r) * (n - 1));
     i = Math.max(0, Math.min(n - 1, i));
     const cx = xAt(i);
     cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.style.display = "";
-    let rows = "";
-    vis.forEach((o, k) => {
+    // Build per-series entries at this bucket; track the line nearest the cursor.
+    let nearest = null, nearestDist = Infinity;
+    const entries = vis.map((o, k) => {
       const v = o.s.values[i];
       if (v == null) { dots[k].style.display = "none"; }
-      else { dots[k].setAttribute("cx", cx); dots[k].setAttribute("cy", y(v)); dots[k].style.display = ""; }
-      rows += `<div class="row"><i style="background:${color(o.i)}"></i>`
-            + `${memberLabel[o.s.key] || o.s.label}<span>${fmt(v)}</span></div>`;
+      else {
+        dots[k].setAttribute("cx", cx); dots[k].setAttribute("cy", y(v)); dots[k].style.display = "";
+        const d = Math.abs(y(v) - sy);
+        if (d < nearestDist) { nearestDist = d; nearest = o.s.key; }
+      }
+      return { key: o.s.key, label: memberLabel[o.s.key] || o.s.label, v, ci: o.i };
     });
-    tip.innerHTML = `<b>${dates[i]}</b>${rows}`;
+    // Body sorted by value (desc), nulls last.
+    entries.sort((a, b) => (b.v == null ? -Infinity : b.v) - (a.v == null ? -Infinity : a.v));
+    const rows = entries.map(e =>
+      `<div class="row${e.key === nearest ? " hot" : ""}"><i style="background:${color(e.ci)}"></i>`
+      + `${e.label}<span>${fmt(e.v)}</span></div>`).join("");
+    // Header: the hovered line's label + value, then the date.
+    const hot = entries.find(e => e.key === nearest);
+    const head = hot
+      ? `<b><i style="background:${color(hot.ci)}"></i>${hot.label}<span>${fmt(hot.v)}</span></b>`
+        + `<div class="tipdate">${dates[i]}</div>`
+      : `<b>${dates[i]}</b>`;
+    tip.innerHTML = head + rows;
     tip.style.display = "block";
     // place tooltip in chartWrap pixel space, flipping side near the right edge
     const px = (cx / W) * wrap.clientWidth;
@@ -453,7 +564,10 @@ function drawLegend() {
     + `<i style="background:${color(i)}"></i>${memberLabel[s.key] || s.label}</span>`).join("");
   [...$("legend").children].forEach(sp => sp.onclick = () => {
     const k = sp.dataset.k;
-    if (hidden.has(k)) hidden.delete(k); else hidden.add(k);
+    // Keep the members checkboxes (the source of truth) in sync with legend toggles.
+    const box = [...$("members").querySelectorAll("input")].find(b => b.value === k);
+    if (box) { box.checked = !box.checked; syncHiddenFromCheckboxes(); }
+    else if (hidden.has(k)) hidden.delete(k); else hidden.add(k);
     draw();
   });
 }
@@ -461,10 +575,15 @@ function drawLegend() {
 // ───────────────────────── deep-link (URL hash) ─────────────────────────
 function currentState() {
   const m = curMetric();
+  const single = m && m.src === "single";
+  const inCompare = single && compareMode;
   return {
     metric: curMetricId,
-    members: m && m.src !== "single" ? selectedMembers() : [],
-    country: $("country").value || "",
+    // In compare mode `members` carries the selected campaign ids (same field, reused).
+    members: (inCompare || (m && !single)) ? selectedMembers() : [],
+    compare: inCompare ? "1" : "",
+    // Only carry a country for metrics that actually use one (else it lingers in the URL).
+    country: (m && m.needs_country) ? ($("country").value || "") : "",
     freq: $("freq").value,
     campaign: $("campaign").value,
     chart: chartType,
@@ -473,7 +592,7 @@ function currentState() {
 function writeHash() {
   const s = currentState();
   const p = new URLSearchParams({ metric: s.metric || "", members: s.members.join(","),
-    country: s.country, freq: s.freq, campaign: s.campaign, chart: s.chart });
+    compare: s.compare, country: s.country, freq: s.freq, campaign: s.campaign, chart: s.chart });
   history.replaceState(null, "", "#" + p.toString());
 }
 function readHash() {
@@ -481,7 +600,7 @@ function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   if (!p.get("metric")) return null;
   return { metric: p.get("metric"), members: (p.get("members") || "").split(",").filter(Boolean),
-    country: p.get("country") || "", freq: p.get("freq") || "yearly",
+    compare: p.get("compare") || "", country: p.get("country") || "", freq: p.get("freq") || "monthly",
     campaign: p.get("campaign") || "", chart: p.get("chart") || "line" };
 }
 
@@ -493,10 +612,15 @@ async function applyState(s) {
   curMetricId = metrics[s.metric] ? s.metric : curMetricId;
   highlightCatalog();
   chartType = CHART_TYPES.includes(s.chart) ? s.chart : "line";
+  // Restore compare-mode before building the series list (loadMembers reads it).
+  compareMode = s.compare === "1" && curMetric() && curMetric().src === "single";
+  $("compareChk").checked = compareMode;
   await loadMembers();
-  $("freq").value = s.freq || "yearly";
-  if (s.country && [...$("country").options].some(o => o.value === s.country)) $("country").value = s.country;
+  $("freq").value = s.freq || "monthly";
+  if (s.country && countryTags.includes(s.country)) $("country").value = s.country;
+  // Restore the saved visible set as checkbox state; "All lines" so render() respects it.
   if (s.members && s.members.length) {
+    $("topn").value = "0";
     const want = new Set(s.members);
     $("members").querySelectorAll("input").forEach(b => b.checked = want.has(b.value));
   }
@@ -536,6 +660,7 @@ async function saveView() {
 // ──────────────────────────────── init ────────────────────────────────
 async function init() {
   const cs = (await api("/api/campaigns")).campaigns || [];
+  campaignsList = cs;
   $("campaign").innerHTML = cs.map(c =>
     `<option value="${c.id}">${c.name || ("campaign " + c.id)}${c.year_min != null ? ` (${c.year_min}–${c.year_max})` : ""}</option>`).join("");
   if (cs.length) $("sub").textContent = `${cs.length} campaign${cs.length > 1 ? "s" : ""}`;
@@ -551,17 +676,27 @@ async function init() {
   renderCatalog();
 
   // events
-  const reMembers = debounce(render, 160);
   $("search").addEventListener("input", renderCatalog);
-  $("campaign").addEventListener("change", async () => { $("country").innerHTML = ""; await loadMembers(); render(); });
+  $("campaign").addEventListener("change", async () => { countryTags = []; $("country").value = ""; await loadMembers(); render(); });
   $("freq").addEventListener("change", render);
-  $("country").addEventListener("change", render);
-  $("members").addEventListener("change", reMembers);
+  $("compareChk").addEventListener("change", async () => {
+    compareMode = $("compareChk").checked;
+    await loadMembers();
+    render();
+  });
+  // Datalist input: only chart once a complete, valid tag is entered/picked.
+  $("country").addEventListener("change", () => { if (countryTags.includes($("country").value)) render(); });
+  // Member checkboxes only toggle line visibility — no refetch (all lines are loaded).
+  $("members").addEventListener("change", () => { syncHiddenFromCheckboxes(); draw(); });
+  $("topn").addEventListener("change", () => {
+    if ((+$("topn").value) === 0) $("members").querySelectorAll("input").forEach(b => b.checked = true);
+    applyTopN(); draw();
+  });
   $("memToggle").addEventListener("click", () => {
     const boxes = [...$("members").querySelectorAll("input")];
     const allOn = boxes.every(b => b.checked);
     boxes.forEach(b => b.checked = !allOn);
-    render();
+    syncHiddenFromCheckboxes(); draw();
   });
   [...$("chartType").children].forEach(b => b.addEventListener("click", () => {
     if (b.disabled) return;

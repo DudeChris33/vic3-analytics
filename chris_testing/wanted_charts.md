@@ -80,6 +80,18 @@ Each chart maps onto one dashboard `Metric{ scope, brk, table, expr, xform }`
 - `[extract]` Buy orders, per goods type
 - `[extract]` Sell orders, per goods type
 
+### World counters
+- `[ready]`   Number of living countries (`counters/num_countries`)
+- `[derived]` Number of living countries — % growth
+- `[derived]` Number of living countries — Δ (net formed − annexed per period)
+- `[ready]`   Number of power blocs (`counters/num_power_blocs`)
+- `[extract]` # countries per country_type / per government type (COUNT; brk: CountryType, Government)
+  - ⚠️ NOTE (revisit): likely needs refining once outputs are seen — the right grouping
+    (country_type vs government vs both, and which member values matter) is unclear until charted.
+- `[extract]` Active diplomatic plays (`counters/diplomatic_play_participants` / active plays)
+- `[extract]` Active harvest-condition events (`counters/harvest_conditions`)
+- `[extract]` Total constructions in progress (`counters/constructions_progressed` / construction queues)
+
 ---
 
 ## 2. National charts (one series per country; filters: tag/country, rank, category-rank; optional global-average overlay)
@@ -99,6 +111,17 @@ Each chart maps onto one dashboard `Metric{ scope, brk, table, expr, xform }`
 - `[ready]`   Base wage
 - `[ready]`   Average productivity
 - `[ready]`   Money in treasury (debt shown as a negative number)
+  - NOTE: this is the canonical "debt" view — a separate principal/debt chart was
+    deliberately NOT added; treasury going negative represents debt here.
+- `[derived]` Net balance (Income − Expense); also Global SUM
+- `[extract]` Income by source — brk: IncomeSource (income_taxes, poll_taxes, dividends_taxes,
+    government_share_dividends, tariffs). Extract from `country_building_budget/incomes/<cat>`
+    (see potential_charts.txt Appendix Index-decode, not the positional array).
+- `[extract]` Expenses by source — brk: ExpenseSource (government_goods/wages, military_goods/wages,
+    subsidies, subventions, construction_goods, government_share_losses). Extract from
+    `country_building_budget/expenses/<cat>`.
+- `[extract]` Budget by BuildingType — gov-goods / wages / subsidies / income-tax / dividends spend
+    per building type — brk: BuildingType (from `country_building_budget/{expenses,incomes}/<cat>/values/<building>`).
 
 ### GDP
 - `[ready]`   National GDP
@@ -125,9 +148,25 @@ Each chart maps onto one dashboard `Metric{ scope, brk, table, expr, xform }`
   InterestGroupSupport, PoliticalMovementSupport
 - `[derived]` Radicalism — radicals as a negative count, loyalists as a positive count,
   displayed as **% of total population**.
+- `[extract]` Net radicalization flow — radicals_increase − radicals_decrease (weekly), per country
+  (pop_radicals_and_loyalists_statistics).
+
+### Wealth & welfare (pop_statistics)
+- `[extract]` Total wealth — National + Global SUM
+- `[derived]` Wealth per capita — total_wealth ÷ population
+- `[extract]` Wealth — Breakdowns: Strata, PopType, Culture, Religion, EmploymentStatus,
+  InterestGroupSupport, PoliticalMovementSupport (the full pop-breakdown set — match Population's
+  dims and add every other breakdown the pop facts support)
+- `[derived]` Political participation rate — population_political_participants ÷ population
+- `[derived]` Unemployment rate — population_unemployed ÷ workforce
+- `[extract]` Slave population (+ % of total) and slave standard of living
+- `[extract]` Primary-culture population share and primary-culture standard of living
 
 ### Technology
 - `[ready]`   Tech count
+
+### Territory
+- `[ready]`   Number of states owned — National + Global SUM (via fact_state)
 
 ### Companies  — one series per company within the country
 - `[extract]` Cumulative profit, per company

@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::extract::SaveData;
+use crate::gamefiles::GoodsDef;
 
 const SCHEMA: &str = include_str!("../schema/schema.sql");
 
@@ -21,6 +22,25 @@ const MIGRATIONS: &[&str] = &[
     // e.g. "ALTER TABLE fact_country ADD COLUMN new_metric REAL",
     "ALTER TABLE fact_country ADD COLUMN legitimacy REAL",
     "ALTER TABLE snapshots ADD COLUMN active_wars INTEGER",
+    // wanted_charts.md [extract] columns. Most are populated by the 2026-06-28
+    // extraction pass; two stay NULL because the data is absent in this mod and are
+    // kept only so the schema is uniform: fact_market_price base/buy/sell (no such
+    // fields in market_manager) and fact_country.primary_sol (the only candidate,
+    // primary_cultures_standard_of_living, is an aggregate, not a 0–40 SoL).
+    "ALTER TABLE fact_market_price ADD COLUMN base_price REAL",   // absent — NULL
+    "ALTER TABLE fact_market_price ADD COLUMN buy_orders REAL",   // absent — NULL
+    "ALTER TABLE fact_market_price ADD COLUMN sell_orders REAL",  // absent — NULL
+    "ALTER TABLE fact_country ADD COLUMN radicals_increase REAL", // net radicalization flow
+    "ALTER TABLE fact_country ADD COLUMN radicals_decrease REAL",
+    "ALTER TABLE fact_country ADD COLUMN primary_sol REAL",       // absent — NULL
+    "ALTER TABLE fact_country ADD COLUMN country_type TEXT",      // #countries by type
+    "ALTER TABLE snapshots ADD COLUMN harvest_conditions INTEGER",       // world counters
+    "ALTER TABLE snapshots ADD COLUMN constructions_in_progress INTEGER",
+    "ALTER TABLE snapshots ADD COLUMN active_diplo_plays INTEGER",
+    // gamedata: game-file-derived name + category baked onto the (global) goods dim.
+    "ALTER TABLE dim_goods ADD COLUMN name TEXT",
+    "ALTER TABLE dim_goods ADD COLUMN category TEXT",
+    "ALTER TABLE dim_goods ADD COLUMN base_price REAL",  // goods `cost` (production-value weighting)
 ];
 
 pub struct Db {
@@ -150,12 +170,16 @@ impl Db {
                     Some(id) => id,
                     None => {
                         let primary_mod = data.mods.last().map(String::as_str).unwrap_or("Unknown mod");
-                        let n: i64 = tx.query_row(
-                            "SELECT COUNT(*) FROM dim_campaign WHERE mod_name = ?1",
-                            params![primary_mod],
-                            |r| r.get(0),
-                        )?;
-                        let name = format!("{primary_mod} #{}", n + 1);
+                        // Campaign name = the save's top-level folder under input_saves/
+                        // (source_file is the forward-slashed relative path, e.g.
+                        // "campaign_1/autosave_1" -> "campaign_1"). Falls back to the
+                        // mod name for a save sitting directly in input_saves/.
+                        let name = source_file
+                            .split('/')
+                            .next()
+                            .filter(|f| !f.is_empty() && *f != source_file)
+                            .map(String::from)
+                            .unwrap_or_else(|| primary_mod.to_string());
                         let mods_joined = data.mods.join(", ");
                         tx.query_row(
                             "INSERT INTO dim_campaign
@@ -175,8 +199,8 @@ impl Db {
             "INSERT OR REPLACE INTO snapshots
                 (campaign_id, source_file, game_date, game_year, save_version, content_hash,
                  num_countries, cumulative_wars, num_power_blocs, avg_prestige, highest_prestige,
-                 active_wars)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 active_wars, harvest_conditions, constructions_in_progress, active_diplo_plays)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 campaign_id,
                 source_file,
@@ -190,6 +214,9 @@ impl Db {
                 data.globals.avg_prestige,
                 data.globals.highest_prestige,
                 data.globals.active_war_count,
+                data.globals.harvest_conditions,
+                data.globals.constructions_progressed,
+                data.globals.diplomatic_play_participants,
             ],
         )?;
         let snapshot_id = tx.last_insert_rowid();
@@ -292,11 +319,12 @@ impl Db {
                      battle_count, party_active_count, decree_count, treaty_count,
                      infamy, merchant_marine_shortage, gov_cash_reserves, building_income,
                      building_expense, military_pol_strength, pop_eligible_voters,
-                     population_slaves, population_slave_workforce, slave_sol, legitimacy)
+                     population_slaves, population_slave_workforce, slave_sol, legitimacy,
+                     country_type, radicals_increase, radicals_decrease)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
                      ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42,
-                     ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52, ?53)",
+                     ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52, ?53, ?54, ?55, ?56)",
             )?;
             let as_int = |v: Option<f64>| v.map(|x| x.round() as i64);
             for (country_id, c) in &resolved {
@@ -366,6 +394,9 @@ impl Db {
                     as_int(c.population_slave_workforce),
                     c.slave_sol,
                     c.legitimacy,
+                    c.country_type,
+                    c.radicals_increase,
+                    c.radicals_decrease,
                 ])?;
                 written += 1;
             }
@@ -430,6 +461,17 @@ impl Db {
                     b.income_taxes,
                     b.dividends,
                 ])?;
+            }
+        }
+
+        // Per-(state, good) production output quantity (valued at base price in the dashboard).
+        {
+            let mut ins_o = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_building_output (snapshot_id, state_id, goods_id, output)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for o in &data.building_output {
+                ins_o.execute(params![snapshot_id, o.state_id, o.goods_id, o.output])?;
             }
         }
 
@@ -535,6 +577,49 @@ impl Db {
                         co.revenue,
                     ])?;
                 }
+            }
+        }
+
+        // Per-company detail (one row per company; for per-company charts).
+        {
+            let mut ins_cd = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_company_detail
+                    (snapshot_id, company_id, country_id, company_type, cumulative_profit,
+                     building_count, prosperity)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for cd in &data.company_details {
+                let country_id = ref_to_id.get(&cd.country_ref).copied();
+                ins_cd.execute(params![
+                    snapshot_id,
+                    cd.company_id,
+                    country_id,
+                    cd.company_type,
+                    cd.cumulative_profit,
+                    cd.building_count,
+                    cd.prosperity,
+                ])?;
+            }
+        }
+
+        // Pops by interest-group support and by political-movement support
+        // (per state × support key, support-weighted).
+        {
+            let mut ins_ig = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_pop_ig
+                    (snapshot_id, state_id, ig_index, pop_size, literate, wealth)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for p in &data.pop_ig {
+                ins_ig.execute(params![snapshot_id, p.state_id, p.key, p.size, p.literate, p.wealth])?;
+            }
+            let mut ins_mv = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_pop_movement
+                    (snapshot_id, state_id, movement_id, pop_size, literate, wealth)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for p in &data.pop_movement {
+                ins_mv.execute(params![snapshot_id, p.state_id, p.key, p.size, p.literate, p.wealth])?;
             }
         }
 
@@ -750,6 +835,40 @@ impl Db {
             }
         }
 
+        // Budget rolled up per building type (summed across categories), per country.
+        {
+            let mut find_bt =
+                tx.prepare_cached("SELECT building_type_id FROM dim_building_type WHERE code = ?1")?;
+            let mut new_bt = tx.prepare_cached(
+                "INSERT INTO dim_building_type (code) VALUES (?1) RETURNING building_type_id",
+            )?;
+            let mut ins = tx.prepare_cached(
+                "INSERT OR REPLACE INTO fact_budget_building
+                    (snapshot_id, country_id, kind, building_type_id, amount)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            // (country_id, kind, building_type_id) -> summed amount.
+            let mut acc: HashMap<(i64, &'static str, i64), f64> = HashMap::new();
+            for (country_id, c) in &resolved {
+                for (building, kind, amount) in &c.budget_building {
+                    let bt_id = match self.building_type_ids.get(building) {
+                        Some(id) => *id,
+                        None => {
+                            let id: i64 = find_bt
+                                .query_row(params![building], |r| r.get(0))
+                                .or_else(|_| new_bt.query_row(params![building], |r| r.get(0)))?;
+                            self.building_type_ids.insert(building.clone(), id);
+                            id
+                        }
+                    };
+                    *acc.entry((*country_id, kind, bt_id)).or_insert(0.0) += amount;
+                }
+            }
+            for ((country_id, kind, bt_id), amount) in acc {
+                ins.execute(params![snapshot_id, country_id, kind, bt_id, amount])?;
+            }
+        }
+
         // Tier C: battles (world-level scatter).
         {
             let mut ins = tx.prepare_cached(
@@ -852,6 +971,36 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(written)
+    }
+
+    /// Populate the game-file reference tables (`dim_goods`, `dim_loc`) from parsed
+    /// mod+base data. Global (not per-save/campaign) and idempotent via
+    /// `INSERT OR REPLACE`, so re-running `gamedata` just refreshes the tables. The
+    /// goods `name` is looked up from localization and baked onto the goods row so
+    /// the dashboard needs only one join for a goods label. Returns `(#goods, #loc)`.
+    pub fn write_gamedata(
+        &mut self,
+        goods: &[GoodsDef],
+        loc: &HashMap<String, String>,
+    ) -> Result<(usize, usize)> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut ins_g = tx.prepare(
+                "INSERT OR REPLACE INTO dim_goods (goods_id, code, name, category, base_price)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (idx, g) in goods.iter().enumerate() {
+                let name = loc.get(&g.code).map(String::as_str);
+                ins_g.execute(params![idx as i64, g.code, name, g.category, g.cost])?;
+            }
+            let mut ins_l =
+                tx.prepare("INSERT OR REPLACE INTO dim_loc (key, name) VALUES (?1, ?2)")?;
+            for (key, name) in loc {
+                ins_l.execute(params![key, name])?;
+            }
+        }
+        tx.commit()?;
+        Ok((goods.len(), loc.len()))
     }
 
     /// Record a failed save so a re-run can retry it without reprocessing the rest.

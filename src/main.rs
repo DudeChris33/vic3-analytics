@@ -14,16 +14,18 @@ mod dashboard;
 mod db;
 mod extract;
 mod flavor;
+mod gamefiles;
 mod nav;
 mod tokens;
 
+use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 use jomini::binary::{Token, TokenReader, TokenResolver};
 use jomini::common::{DateHour, PdsDate};
 
-const DEFAULT_SAVE: &str = "input_saves/autosave_1/gamestate";
+const DEFAULT_SAVE: &str = "input_saves/campaign_1/autosave_1/gamestate";
 const TOKENS_PATH: &str = "tokens.json";
 
 fn main() -> Result<()> {
@@ -77,6 +79,10 @@ fn main() -> Result<()> {
         "query" => db::Db::open(DB_PATH)?.verify(),
         // sql "<SELECT ...>"  run a read-only query against analysis.db (verification aid)
         "sql" => run_sql(args.get(1).map(String::as_str).unwrap_or("SELECT 1")),
+        // popstrata [save]  fill dim_pop_type (pop_type -> strata) from one save
+        "popstrata" => populate_pop_strata(&save),
+        // gamedata <mod_dir> <base_dir>  populate dim_goods/dim_loc from game files
+        "gamedata" => run_gamedata(args.get(1).map(String::as_str), args.get(2).map(String::as_str)),
         // dashboard [port]  serve the analytics dashboard (default port 8787)
         "dashboard" => {
             let port = args.get(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(8787);
@@ -91,6 +97,31 @@ fn main() -> Result<()> {
 
 fn probe_country_field(save: &str, field: &str) -> Result<()> {
     probe_field(save, "country_manager", field)
+}
+
+/// `gamedata <mod_dir> <base_dir>` — parse the mod + base-game localization and
+/// goods definitions and populate the reference tables (`dim_goods`, `dim_loc`).
+/// Run this before `load` so labels are ready; it touches no save/snapshot data
+/// and is safe to re-run. Load order is base-then-mod (mod overrides win).
+fn run_gamedata(mod_dir: Option<&str>, base_dir: Option<&str>) -> Result<()> {
+    let usage = "usage: gamedata <mod_dir> <base_dir>";
+    let mod_root = Path::new(mod_dir.context(usage)?);
+    let base_root = Path::new(base_dir.context(usage)?);
+
+    let loc = gamefiles::parse_localization(base_root, mod_root)?;
+    let goods_files = gamefiles::collect_goods_files(base_root, mod_root)?;
+    let goods = gamefiles::parse_goods(&goods_files)?;
+    if goods.is_empty() {
+        anyhow::bail!("no goods parsed — check that {base_root:?}/common/goods exists");
+    }
+
+    let mut db = db::Db::open(DB_PATH)?;
+    let (n_goods, n_loc) = db.write_gamedata(&goods, &loc)?;
+    println!(
+        "gamedata: {n_goods} goods (index 0 = {}), {n_loc} localization entries -> {DB_PATH}",
+        goods[0].code
+    );
+    Ok(())
 }
 
 /// Discovery: tally distinct scalar values of `field` across `manager.database`.
@@ -844,6 +875,134 @@ fn run_sql(query: &str) -> Result<()> {
     Ok(())
 }
 
+/// Normalize a save's `social_class` token (e.g. `middle_class`) to a strata code.
+fn normalize_strata(raw: &str) -> String {
+    let r = raw.to_ascii_lowercase();
+    if r.contains("lower") {
+        "lower".into()
+    } else if r.contains("middle") {
+        "middle".into()
+    } else if r.contains("upper") {
+        "upper".into()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Populate `dim_pop_type` (pop_type -> strata) for one save's campaign. Strata is
+/// a fixed property of a pop type — each pop carries `social_class { social_class =
+/// X }` — so a single save suffices. The map is campaign-scoped (each mod has its
+/// own strata) and resolved via the save's top-level `playthrough_id`, so the DB
+/// must already hold that campaign. Feeds the dashboard's by-strata literacy/SoL/
+/// wealth breakdowns; no full reload needed.
+fn populate_pop_strata(save: &str) -> Result<()> {
+    let resolver = tokens::load(TOKENS_PATH)?;
+    let data = std::fs::read(save).with_context(|| format!("reading {save}"))?;
+    let mut r = TokenReader::from_slice(&data);
+
+    // Single top-level pass: capture the campaign's playthrough_id and the pop map.
+    let mut playthrough_id: Option<String> = None;
+    let mut map: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    while let Some(tok) = r.next()? {
+        let key = match tok {
+            Token::Id(id) => resolver.resolve(id).map(str::to_string).unwrap_or_default(),
+            Token::Quoted(s) | Token::Unquoted(s) => s.to_string(),
+            Token::Open => {
+                r.skip_container()?;
+                continue;
+            }
+            _ => continue,
+        };
+        let value = match r.next()? {
+            Some(Token::Equal) => r.next()?,
+            other => other,
+        };
+        match key.as_str() {
+            "playthrough_id" => {
+                if let Some(Token::Quoted(s)) | Some(Token::Unquoted(s)) = value {
+                    playthrough_id = Some(s.to_string());
+                }
+            }
+            "pops" => {
+                if let Some(Token::Open) = value {
+                    nav::enter(&mut r, &resolver, "database")?;
+                    collect_pop_strata(&mut r, &resolver, &mut map)?;
+                    r.skip_container()?;
+                }
+            }
+            _ => {
+                if let Some(Token::Open) = value {
+                    r.skip_container()?;
+                }
+            }
+        }
+    }
+    let playthrough_id = playthrough_id.context("no top-level playthrough_id in save")?;
+
+    let conn = rusqlite::Connection::open(DB_PATH).with_context(|| format!("opening {DB_PATH}"))?;
+    let campaign_id: i64 = conn
+        .query_row(
+            "SELECT campaign_id FROM dim_campaign WHERE playthrough_id = ?1",
+            rusqlite::params![playthrough_id],
+            |r| r.get(0),
+        )
+        .with_context(|| format!("campaign for playthrough {playthrough_id} not in {DB_PATH} (load it first)"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS dim_pop_type
+            (campaign_id INTEGER NOT NULL, pop_type TEXT NOT NULL, strata TEXT,
+             PRIMARY KEY (campaign_id, pop_type))",
+    )?;
+    {
+        let mut ins = conn.prepare(
+            "INSERT OR REPLACE INTO dim_pop_type (campaign_id, pop_type, strata) VALUES (?1, ?2, ?3)",
+        )?;
+        for (t, s) in &map {
+            ins.execute(rusqlite::params![campaign_id, t, s])?;
+            println!("  {t:<28} -> {s}");
+        }
+    }
+    println!("dim_pop_type: {} pop types written for campaign {campaign_id} from {save}", map.len());
+    Ok(())
+}
+
+/// Collect `pop_type -> strata` from `pops.database` (reader positioned inside it),
+/// first-sighting-wins (strata is constant within a pop type).
+fn collect_pop_strata<R: std::io::Read>(
+    r: &mut TokenReader<R>,
+    resolver: &impl TokenResolver,
+    map: &mut std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    while let Some((_id, val)) = nav::next_entry(r, resolver)? {
+        let nav::Val::Object = val else { continue };
+        let mut pop_type: Option<String> = None;
+        let mut strata: Option<String> = None;
+        while let Some((k, v)) = nav::next_entry(r, resolver)? {
+            match (k.as_str(), v) {
+                ("type", nav::Val::Scalar(s, _)) => pop_type = Some(s),
+                ("social_class", nav::Val::Object) => {
+                    while let Some((ik, iv)) = nav::next_entry(r, resolver)? {
+                        match (ik.as_str(), iv) {
+                            ("social_class", nav::Val::Scalar(s, _)) => strata = Some(s),
+                            (_, nav::Val::Object) => r.skip_container()?,
+                            (_, nav::Val::Scalar(..)) => {}
+                        }
+                    }
+                }
+                (_, nav::Val::Object) => r.skip_container()?,
+                (_, nav::Val::Scalar(..)) => {}
+            }
+        }
+        if let (Some(t), Some(s)) = (pop_type, strata) {
+            // Keep in sync with extract::EXCLUDED_POP_TYPES.
+            if t == "peasants_irreplaceable" {
+                continue;
+            }
+            map.entry(t).or_insert_with(|| normalize_strata(&s));
+        }
+    }
+    Ok(())
+}
+
 const INPUT_DIR: &str = "input_saves";
 const DB_PATH: &str = "analysis.db";
 
@@ -865,6 +1024,16 @@ struct Msg {
 /// connection) with progress, fault isolation, and resume.
 ///
 /// `count == None` loads all saves; `Some(n)` loads the first n.
+///
+/// POST-RELOAD MANUAL STEPS (data `load` does NOT fill):
+///   * `dim_pop_type` — run `popstrata <a save from each campaign>` once per campaign
+///     (it resolves the save's playthrough_id to a campaign). Gates the dashboard's
+///     by-strata literacy/SoL/wealth charts. NB: input_saves folder names need not
+///     match DB campaign ids — populate from a save of each *playthrough*.
+///   * `tokens.json` — only when the GAME VERSION changes (not per reload): regenerate
+///     via `python tokens/extract.py` + `gentokens` (see CLAUDE.md).
+///   * `dim_goods` — currently never populated (market charts label goods `#<id>`);
+///     no populate command exists yet.
 fn load(count: Option<usize>) -> Result<()> {
     use rayon::prelude::*;
 

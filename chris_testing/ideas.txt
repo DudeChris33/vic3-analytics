@@ -24,3 +24,5 @@ Weekly expenses within country/government goods by building
 Indices:
 weekly_expenses = { 1900 0 government_goods government_wages 0 0 military_wages 0 subsidies 0 27317.09581 0 0 0 0 0 0 0 0 198 0 0 }
 weekly_income = { 0 income_taxes 0 4852.86256 dividends_taxes 0 0 0 10225.10998 0 government_share_dividends 0 0 0 0 0 }
+
+I want a new chart that shows global and national production value by good type. This can be derived by taking the goods output of each production method for each building and multiplying it by the base price of the good

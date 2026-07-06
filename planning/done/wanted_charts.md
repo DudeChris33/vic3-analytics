@@ -1,6 +1,6 @@
 # Chart set = wanted_charts.md (cross-layer)
 
-**Status**: in-progress
+**Status**: done
 **Date opened**: 2026-06-24
 **Opened by**: Chris (via Claude)
 
@@ -70,14 +70,47 @@ charts). Saves are present (933 gamestate dirs) so re-extraction is possible.
   (count war dead=false); dim_culture(culture_id→code) from cultures.database; Brk::Culture
   (fact_pop JOIN dim_culture). Wired: n_legitimacy, g_active_wars, {g,n}_{pop,lit,sol}_culture.
   Full reload: 928 loaded, 2 failed (known). Verified live.
-- **REMAINING — Step 2b: heavier extraction + ONE more reload (~16 min):**
-  - IG support → per-pop `interest_group_support_data.interest_group_support_array` → new
-    per-state×ig fact (rollup like fact_pop) for population/literacy/SoL by IG support.
-  - political movement support → per-pop `political_movement_support` → new per-state×movement fact.
-  - per-company → `companies.database.<id>` profit_trend + building count → fact_company_detail.
-  - market buy/sell orders + price-diff-from-base → deeper market_manager parse.
-  - by-strata literacy/SoL → needs pop_type→strata static map over fact_pop.
-  - veil_damage → country variable `variables.data[*]{flag=="veil_damage"}.data` → fact_country.
+- **DONE — Step 3: wire ALL buildable charts + scaffold schema (no reload) (2026-06-28).**
+  User picked "wire + scaffold" scope. Catalog 57 → **86 metrics**: added world counters
+  (num_countries +growth +Δ, num_power_blocs; new `Xform::Delta`), wealth (global+national:
+  total, per-capita, by pop-type/religion/culture), welfare rates (political-participation,
+  unemployment), net balance (global+national), income/expense **by source** (new
+  `Brk::Budget(kind)` over `fact_country_budget`, new `income_source`/`expense_source`
+  members), territory (states owned, global+national), slaves (count, %-of-total, SoL),
+  primary-culture pop share, radicalism %-of-pop (new `RADICALISM` Cols, loyalists +/radicals −;
+  `Col` expr now a full SQL expression, not a bare column). All verified live via the dashboard
+  API (global + national + each breakdown return real data; radicals render negative; build clean,
+  no warnings). **Schema scaffolded** for the still-`[extract]` charts (tables in schema.sql:
+  `dim_pop_type`, `fact_pop_ig`, `fact_pop_movement`, `fact_company_detail`, `fact_budget_building`;
+  columns via db.rs MIGRATIONS: fact_market_price base/buy/sell, fact_country radicals_increase/
+  decrease/primary_sol/country_type, snapshots harvest/construction/diplo counters) — validated
+  on a fresh DB but **deliberately NOT wired into the catalog** (no broken/all-NULL charts) and
+  **NOT reloaded**.
+- **DONE — Step 4: extraction pass + full reload (2026-06-28).** Discovery (rule #8) on a
+  campaign_1 save confirmed/ruled out each [extract] field, then extractors + db writes + dashboard
+  wiring landed and a FULL fresh reload of all 1545 saves (now 2 campaigns) ran. Implemented:
+  - **country_type** (per-country scalar recognized/unrecognized/colonial/…) → fact_country.country_type
+    → `g_countries_by_type` (new `Brk::CountryType`, COUNT(DISTINCT country) grouped by type).
+  - **world counters** (top-level `counters` obj) harvest_conditions / constructions_progressed /
+    diplomatic_play_participants → snapshots cols → `g_harvest`/`g_constructions`/`g_diplo_plays`.
+    (num_countries/num_power_blocs deliberately NOT taken from counters — those values are cumulative
+    and implausible as "living"; kept the live-entry counts.)
+  - **net radicalization** pop_radicals_and_loyalists_statistics.radicals_increase/decrease →
+    fact_country cols → `n_net_radicalization`.
+  - **per-company** companies.database (company_type, prosperity, profit_trend current, regional_hqs
+    count) → `fact_company_detail` → `n_company_profit`/`n_company_buildings` (new `Brk::Company`,
+    scope by country_id).
+  - **budget by building type** country_building_budget values.<building>, summed across categories →
+    `fact_budget_building`.
+  - **IG / political-movement support** per-pop `interest_group_support_array` (mixed array: new
+    `nav::read_index_frac_map`) + `political_movement_support`, support-weighted (Σ pop·frac) per
+    state×key → `fact_pop_ig`/`fact_pop_movement` → `g/n_pop_ig`, `g/n_lit_ig`, `g/n_sol_ig`,
+    `g/n_pop_movement` (new `Brk::IgSupport`/`MovementSupport`, fact_state rollup for National).
+  - Catalog now **101 metrics**; all new endpoints verified live on a 3-save scratch DB.
+- **OMITTED (data absent in this mod, documented):** market buy/sell orders + base price (no such
+  fields anywhere in market_manager) and primary-culture SoL (primary_cultures_standard_of_living is
+  a large aggregate, not a 0–40 SoL). Their scaffold columns stay NULL. `dim_pop_type` (pop_type→strata)
+  left empty, so strata breakdowns of lit/SoL/wealth remain unbuilt. veil_damage still absent.
 
 ## Acceptance Criteria
 - [ ] Discovery confirms (or rules out) each bucket-D field on the save.
@@ -89,7 +122,16 @@ charts). Saves are present (933 gamestate dirs) so re-extraction is possible.
 - [ ] CLAUDE.md + memory.md updated.
 
 ## Resolution
-**Closed**:
+**Closed**: 2026-06-29 — every wanted chart whose data exists is now built (catalog = 101
+metrics); the remaining spec items are documented as data-absent in this mod (market
+buy/sell orders + base price, primary-culture SoL) or needing a non-save static reference
+(strata breakdowns via `dim_pop_type`).
 **Branch**: chris_rust
-**Files changed**:
-**Tests added**:
+**Files changed**: src/dashboard.rs (Scope/Brk/Xform model; +Brk::Budget/CountryType/Company/
+IgSupport/MovementSupport, Xform::Delta, expr-based Col), src/extract.rs (+country_type, world
+counters, net radicalization, per-company detail, budget-by-building, per-pop IG/movement support),
+src/nav.rs (+read_index_frac_map, count_array_len), src/db.rs (MIGRATIONS + new fact inserts),
+schema/schema.sql (dim_pop_type, fact_pop_ig, fact_pop_movement, fact_company_detail,
+fact_budget_building). Full fresh reload: 1543 loaded / 2 failed (truncated + dateless observer
+save) across 2 campaigns. Old DB at analysis.db.pre_extract_bak.
+**Tests added**: none (no suite); verified via smoke load 3 on a scratch DB + live dashboard API.

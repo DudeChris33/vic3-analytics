@@ -218,6 +218,106 @@ where
     Ok(out)
 }
 
+/// Read a mixed `{ <bare> index = frac index = frac … }` container (positioned
+/// just inside it) into `out` as `(index, value)` pairs, consuming through the
+/// matching close. This is the shape of a pop's `interest_group_support_array`
+/// (a leading bare capacity scalar, then `igIndex = supportFraction`) and
+/// `political_movement_support` (`movementId = fraction`, no leading bare scalar).
+/// `next_entry` cannot parse these — a bare scalar with no `=` makes it bail — so
+/// this is the tolerant reader for that case. Bare scalars (no following `=`) are
+/// ignored; an unexpected object value is skipped. `out` is NOT cleared (the
+/// caller reuses a scratch buffer).
+pub fn read_index_frac_map<RES, R>(
+    r: &mut TokenReader<R>,
+    _res: &RES,
+    out: &mut Vec<(i64, f64)>,
+) -> Result<()>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    let mut depth = 0usize;
+    let mut pending: Option<i64> = None; // last scalar seen — a candidate key
+    loop {
+        let tok = r.next()?.context("unterminated index/frac map")?;
+        match tok {
+            Token::Open => depth += 1,
+            Token::Close => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            _ if depth > 0 => {}
+            Token::Equal => {
+                // The previous scalar is a key; the next token is its numeric value.
+                if let Some(k) = pending.take() {
+                    match r.next()?.context("expected value after '='")? {
+                        Token::F32(d) => out.push((k, Vic3Flavor.visit_f32(d) as f64)),
+                        Token::F64(d) => out.push((k, Vic3Flavor.visit_f64(d))),
+                        Token::I32(v) => out.push((k, v as f64)),
+                        Token::I64(v) => out.push((k, v as f64)),
+                        Token::U32(v) => out.push((k, v as f64)),
+                        Token::U64(v) => out.push((k, v as f64)),
+                        // Unexpected object value — skip it whole.
+                        Token::Open => {
+                            let mut d2 = 1usize;
+                            while d2 > 0 {
+                                match r.next()?.context("unterminated value object")? {
+                                    Token::Open => d2 += 1,
+                                    Token::Close => d2 -= 1,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Token::I32(v) => pending = Some(v as i64),
+            Token::I64(v) => pending = Some(v),
+            Token::U32(v) => pending = Some(v as i64),
+            Token::U64(v) => pending = Some(v as i64),
+            Token::Id(id) => pending = Some(id as i64),
+            _ => pending = None, // a bare float / other token is not a key
+        }
+    }
+    Ok(())
+}
+
+/// Count the top-level elements of a scalar array (reader positioned just inside
+/// it), consuming through the matching close. Nested containers count as one
+/// element each. Suitable for `regional_hqs { - id - id … }`.
+pub fn count_array_len<RES, R>(r: &mut TokenReader<R>, _res: &RES) -> Result<i64>
+where
+    RES: TokenResolver,
+    R: Read,
+{
+    let mut depth = 0usize;
+    let mut n = 0i64;
+    loop {
+        let tok = r.next()?.context("unterminated array")?;
+        match tok {
+            Token::Open => {
+                if depth == 0 {
+                    n += 1;
+                }
+                depth += 1;
+            }
+            Token::Close => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            Token::Equal => {} // shouldn't appear in a scalar array
+            _ if depth == 0 => n += 1,
+            _ => {}
+        }
+    }
+    Ok(n)
+}
+
 /// Within the current object, advance into the field named `target`, leaving the
 /// reader positioned inside that field's container. Skips preceding fields.
 pub fn enter<RES, R>(r: &mut TokenReader<R>, res: &RES, target: &str) -> Result<()>

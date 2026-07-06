@@ -3,6 +3,67 @@
 _Hygiene: max 5 bullets per section. Outcomes over narrative. Archive when resolved._
 
 ## Current Focus
+- **COMPARE-CAMPAIGNS OVERLAY DONE (2026-07-03).** Opt-in: single-line metrics (`series_src()=="single"`
+  = Global+None, e.g. Population) get a "Compare" checkbox that plots one line per campaign. Reverses the
+  deliberate single-campaign design (flagged; CLAUDE.md updated) but **narrowly** — multi-series metrics
+  have no overlay. Backend: `campaign_compare_chart` (a `rep` spanning chosen campaigns carrying
+  campaign_id; series key=campaign_id, label=name; **calendar-date** bucket union, null-gapped where a
+  campaign's range doesn't cover a bucket); `api_chart` uses it only when `compare=campaigns` AND metric is
+  single. Frontend (index.html): treats **campaigns as the members** so the existing checkbox/legend/Top-N/
+  hover/URL-hash machinery is fully reused (new `compareMode`/`campaignsList`, `compare` hash field). All
+  campaigns fetched; unchecking hides (no refetch). Dashboard-only, no reload. Verified live via preview:
+  toggle→2 named lines, uncheck hides, toggle-off→single Global, deep-link restores, multi-series hides the
+  toggle, no console errors. See planning/done/campaign_compare.md.
+- **PRODUCTION VALUE BY GOOD CHART DONE (2026-07-03).** New metrics `g_production_value_goods`
+  (Global·Production) + `n_production_value_goods` (National·Production) = Σ(building output qty × good
+  base price), one series per good. **Key discovery:** each building in `building_manager.database[*]`
+  stores `output_goods.goods.<idx>.value` = output **quantity** (already net of all its PMs — no PM-def
+  math needed); `prestige_goods={ 0 0 0 }` inside is a scalar array → `skip_container`. `goods_sales` is
+  the same but market-priced (the drop-in for a future "market value" variant). Extracted to new
+  `fact_building_output(snapshot_id,state_id,goods_id,output)` (per-state grain, national rolls up via
+  fact_state like other breakdowns). base_price = goods `cost` from game files → new `dim_goods.base_price`
+  (migration; stored by `gamedata`). Dashboard: 2 catalog lines + a `JOIN dim_goods g` added to the
+  `Brk::Goods` branch so expr `SUM(f.output*g.base_price)` resolves (harmless to `g_price_goods`). Required
+  a **full fresh reload** (new fact from saves; old DB at `analysis.db.pre_prodvalue_bak`) + `popstrata`
+  per campaign after. Incidental fix: `DEFAULT_SAVE` repointed to `input_saves/campaign_1/autosave_1/
+  gamestate` (old path deleted in the multi-campaign restructure, broke all discovery subcommands).
+  See planning/done/production_value_chart.md.
+- **GAME-FILE REFERENCE DATA DONE (2026-07-03).** New `gamedata <mod_dir> <base_dir>` subcommand +
+  `src/gamefiles.rs` parse the mod+base **text** files (NOT `nav.rs`, which is binary-only) into two
+  **global** reference tables: `dim_goods` (channel index→code/name/category) and `dim_loc` (code→name).
+  Goods index = load order base→mod, honoring Paradox **`REPLACE:`** (keeps slot): 53 base + 15 RoE = 68 =
+  indices 0–67 (verified; both campaigns' fact goods stay ≤67, so both are RoE-only-indexed → global is
+  safe). Ran on current DB: 68 goods (0=ammunition), 134078 loc entries; **no reload** (additive: `dim_loc`
+  in schema.sql, `dim_goods` +name/+category via MIGRATIONS; `INSERT OR REPLACE`). Dashboard localizes rail
+  (`/api/members`) + legend (`/api/chart`) via `labels_for`/`loc_names`/`goods_names`/`company_names`, raw
+  code fallback. First repo unit tests (`gamefiles.rs`). Pipeline: `gamedata`→`load`→`popstrata`→`dashboard`.
+  Building-`company_*` HQs + some formable tags have no static name (dynamic) → fall back to code (expected).
+  Global assumption revisit only if a 2nd total-conversion enters the DB. See planning/done/gamedata_reference.md.
+- **USER BUG-FIX BATCH 2 DONE (2026-06-29), all 5 verified live; full reload done.** (casualties)
+  war_casualties is the SAME ÷100000 fixed-point people count → ×POP_SCALE in extract_cultures (~83M/culture,
+  fmt auto-labels "M"; NOT ÷1,000,000). (tech) was all 0 — count comes from `acquired_technologies`, a FLAT
+  scalar array of tech-name tokens (`{ - enclosure - ... }`), not `{}` objects and not `progressed_technologies`
+  (that's in-progress only); use `nav::count_array_len` → 3-210. (legitimacy) only `counters.legitimacy` exists
+  (0-729 in this mod, no native 0-100 field) → clamp `MIN(MAX(f.legitimacy),100)` in the metric expr (dashboard,
+  non-destructive). (companies) Global chart, `Brk::Company` now keys by `d.tag||'|'||f.company_type` (join
+  dim_country) so basic companies split per owner; api_members label = `type (TAG)`. (country picker) toolbar
+  select → searchable `<input>`+`<datalist>`, tags sorted alphabetically (`countryTags` in index.html).
+  NB the fresh reload made campaign_id match folder order (1=campaign_1, 2=campaign_2); re-ran popstrata per
+  campaign. Backups: analysis.db.patched_bak (batch-1 in-place) + analysis.db.pre_extract_bak (pre-extract).
+- **USER BUG-FIX BATCH DONE (2026-06-29), all 12 verified live.** Key non-obvious fixes:
+  (#8 population) pop-count fields are Vic3 fixed-point f64 (raw i64 ÷100000) but are *people counts* —
+  the raw int is real (547.56→54.76M); multiply by `POP_SCALE`=100000 in extract.rs. `total_wealth` is
+  pop-weighted so it scales too (else wealth-per-capita breaks). World pop now ~1.8B. (#1) campaign name =
+  top-level input_saves/ folder (db.rs write_save; NB folder names ≠ DB campaign_id order). (#7)
+  `peasants_irreplaceable` excluded via `EXCLUDED_POP_TYPES` in extract_pops + popstrata. (#12) unemployment
+  drops workforce_subsist (peasants). (#10) companies are Global-only now (all companies; `Brk::Company`
+  scopes country only when National). (#2) freq default monthly. Frontend (index.html): all lines selected
+  by default + deselect just hides (no refetch); chart-response cache; Top-N = series in top-N at ANY
+  bucket (so >N shown); tooltip header = hovered (nearest) line label+value + date; tooltip body sorted by
+  value; country dropped from URL when metric doesn't need it. **Current DB patched in place** (no reload):
+  python UPDATE ×100000 on fact_country/fact_pop/fact_pop_ig/fact_pop_movement counts + total_wealth, DELETE
+  peasants from fact_pop+dim_pop_type, rename campaigns. extract.rs already matches so a future fresh reload
+  reproduces it (then re-run popstrata per campaign).
 - **DASHBOARD EXPLORER UI DONE (2026-06-26).** Three-pane redesign (Option B from brainstorm):
   searchable grouped metric rail | chart canvas | series + saved views. Replaces the single-chart
   "Graph Builder". Adds **line/stacked-area/bar** toggle (frontend-only, reuses `/api/chart`
@@ -32,6 +93,28 @@ _Hygiene: max 5 bullets per section. Outcomes over narrative. Archive when resol
   (per-pop arrays in pops.database → new fact tables + label maps), per-company profit/buildings
   (companies.database), market buy/sell orders + price-diff-from-base, by-strata literacy/SoL
   (needs pop_type→strata map). veil_damage NOT in saves → omitted. See planning/requests/wanted_charts.md.
+- **CHARTS wanted_charts.md FULLY DELIVERED (2026-06-28).** Two steps, one session: (3) wired every
+  chart buildable from already-extracted data + scaffolded schema (57→86 metrics); (4) extraction pass +
+  **full fresh reload of all 1545 saves (now 2 campaigns)** filled the scaffold → **101 metrics**. New
+  dashboard machinery: `Xform::Delta`; `Brk::Budget(kind)` (income/expense BY SOURCE); `Brk::CountryType`
+  (COUNT countries by type); `Brk::Company` (per-company, scope by country_id); `Brk::IgSupport`/
+  `MovementSupport` (fact_state rollup); `Col` 3rd field is now a full SQL **expr** (enables RADICALISM
+  %-of-pop). New extraction: country_type, world counters (top-level `counters`: harvest/constructions/
+  diplo), net radicalization (pop_radicals_and_loyalists_statistics), per-company (fact_company_detail),
+  budget-by-building (fact_budget_building), per-pop IG+movement support (fact_pop_ig/_movement,
+  support-weighted via new `nav::read_index_frac_map` for the mixed `idx=frac` arrays). **Omitted (absent
+  in mod):** market buy/sell orders + base price, primary-culture SoL (an aggregate, not 0–40), veil_damage.
+  Old DB at analysis.db.pre_extract_bak.
+- **STRATA BREAKDOWN ADDED (2026-06-29) → 107 metrics.** Lit/SoL/wealth by strata (`Brk::Strata`, global+
+  national). Strata comes from each pop's `social_class.social_class`, NOT a static file — new `popstrata
+  [save]` subcommand reads ONE save, maps pop_type→strata, writes **campaign-scoped** `dim_pop_type`
+  (campaign_id,pop_type,strata) resolved via the save's playthrough_id. CAMPAIGN-SCOPED is essential: the
+  two campaigns are different mods with different strata (c1: hidi/jaguda/kvotmat/sassat/starbrands; c2:
+  clergy/zed/starbrands) and map shared pop_types differently — a global table would clobber. No reload
+  needed (popstrata + dashboard wiring only). Dashboard join `dim_pop_type dp ON dp.pop_type=f.pop_type`
+  + `dp.campaign_id=?` bound in WHERE (keeps bind order after rep's campaign). Repopulate after a fresh
+  load by running `popstrata <a save from each campaign>` (NB folder names ≠ DB campaign ids; playthrough_id
+  resolves it). normalize_strata canonicalizes lower/middle/upper; mod-custom classes pass through raw.
 - **DASHBOARD REBUILT FROM SCRATCH (2026-06-24).** Both `dashboard.rs` + `index.html`
   rewritten; line chart ONLY. One abstraction: a metric's breakdown `Dim`
   (World/Country/PopType/BuildingType/Goods/Culture) — a chart is "one metric, one series
@@ -90,12 +173,22 @@ _Non-obvious choices made — why, not just what._
 
 ## Watch List
 _Fragile areas, known debt, things to tread carefully._
+- **fact_pop breakdown charts are slow (~16s first load)** — culture/poptype/religion/strata/ig/movement
+  aggregate millions of rows of the 42M-row fact_pop on a 9.6GB DB (cold-disk I/O, query plan is already
+  optimal: drives from rep-snapshot, seeks fact_pop PK). fact_country charts are fast. Frontend cache makes
+  re-views instant. A coarse rollup (snapshot×culture, dropping state → ~324k rows) would fix it but is a
+  new table+extraction (deferred). All-lines + monthly defaults make it more visible.
+- **peasants_irreplaceable residual in fact_pop_ig/fact_pop_movement** — the in-place DELETE only cleaned
+  fact_pop (those tables have no pop_type col). Its support contribution is folded into IG/movement totals
+  (invisible, ~0.15% of pops). A future full reload (extract.rs skips it) removes the residual.
 - **Dashboard `tiny_http` server is single-threaded** — verified to stall under many simultaneous
   connections on Windows (12 parallel `curl` → 0/12; sequential always fine). OK for one local
   user (the design point), but if it ever needs to serve concurrent clients, an 8-worker `Arc<Server>`
   pool did NOT fix it (each worker still timed out) — needs deeper investigation, not a quick swap.
 - `fact_country.state_count`/`.industry_ratio`/`.mil_strength` now POPULATED (state_count from fact_state count; industry_ratio = salaried/(salaried+subsist); mil_strength = army_power+navy_power).
-- `dim_goods` still unpopulated → market metrics keyed by raw `goods_id`; `/api/filters` goods_codes lists numeric ids from fact_market_price.
+- `dim_goods` `#<id>` labeling **RESOLVED (2026-07-03)** by the new `gamedata` subcommand — mod-file
+  parsing (the "unless") is now implemented. Goods + country/pop/religion/culture/etc. codes show real
+  names in both the rail and the legend. See Current Focus.
 - `extract()` now scans to EOF (early-break removed) — every NEW top-level manager just needs its own match arm; no break condition to update. This is the deliberate fix for the "manager dropped before break" footgun.
 - Duplicate keys are pervasive in this mod (staffing, pop_statistics workforce, building income/profit): `read_object_scalars` is last-wins. staffing/throughput hold raw mod values, not 0–1.
 - Adaptations where request/mod diverged: G10 building fields (profit_after_investments/income_taxes/dividends, not salary_rate/goods_sales/cash_reserves); G18 famine deaths/births = unresolved tokens → NULL; G20 strait owner absent, toll = raw token id; G19 power_bloc member_count/mandate absent; G15 active_war_count/battle_count too nested → NULL; G22 "cultures" = religion.database fervor/casualties.

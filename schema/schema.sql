@@ -79,6 +79,18 @@ CREATE TABLE IF NOT EXISTS dim_culture (
     code       TEXT NOT NULL                 -- culture name, e.g. 'dumonian'
 );
 
+-- Localization: code -> display name, harvested from the mod + base-game English
+-- localization files by the `gamedata` subcommand. GLOBAL (not campaign-scoped):
+-- all current campaigns share the one total-conversion mod (RoE), so a country
+-- tag / building / law / IG / company / pop_type / culture code resolves to the
+-- same name everywhere. The dashboard LEFT JOINs this to label raw codes, falling
+-- back to the code itself when a key is absent. Revisit if a *second* total
+-- conversion is ever loaded into the same DB (then this must become scoped).
+CREATE TABLE IF NOT EXISTS dim_loc (
+    key  TEXT PRIMARY KEY,                    -- internal code, e.g. 'building_steel_mills'
+    name TEXT NOT NULL                        -- localized display name, e.g. 'Steel Mills'
+);
+
 -- ─────────────── FACTS (time-series; one row per entity per snapshot) ───────────────
 -- WITHOUT ROWID: the composite PK is the clustered storage order, so the PK
 -- doubles as the primary time index and range scans are sequential.
@@ -167,6 +179,19 @@ CREATE TABLE IF NOT EXISTS fact_building (
     PRIMARY KEY (snapshot_id, state_id, building_type_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_fb_type ON fact_building(building_type_id, snapshot_id);
+
+-- Per-state, per-good production output (quantity), summed across the state's
+-- buildings. Source: building.output_goods.goods.<idx>.value. The dashboard values
+-- it at each good's base price (dim_goods.base_price) and rolls up to a country via
+-- fact_state — "production value by good type", global and national.
+CREATE TABLE IF NOT EXISTS fact_building_output (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    state_id    INTEGER NOT NULL,                 -- state_region id (building.state)
+    goods_id    INTEGER NOT NULL,                 -- goods channel index (dim_goods)
+    output      REAL,                             -- SUM of output quantity
+    PRIMARY KEY (snapshot_id, state_id, goods_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_fbo_goods ON fact_building_output(goods_id, snapshot_id);
 
 -- Pops aggregated per state per (type, culture, religion). Size is the sum of
 -- workforce + dependents; literate is summed num_literate (for literacy rates).
@@ -441,6 +466,81 @@ CREATE TABLE IF NOT EXISTS fact_war (
     max_war_support REAL,
     avg_war_support REAL,
     PRIMARY KEY (snapshot_id, country_id)
+) WITHOUT ROWID;
+
+-- ─────────────── EXTENDED EXTRACTION (wanted_charts.md [extract]) ───────────────
+-- These back chart variants that were flagged [extract] in chris_testing/
+-- wanted_charts.md and are now populated by the 2026-06-28 extraction pass.
+-- (Two spec items stay unpopulated because the data is absent in this mod:
+-- market buy/sell orders + base price — no such fields anywhere in market_manager;
+-- and primary-culture SoL — primary_cultures_standard_of_living is a large
+-- aggregate, not a 0–40 SoL. The scaffold columns for those, in db.rs MIGRATIONS,
+-- read NULL and are not charted. `dim_pop_type` likewise stays empty until a
+-- pop_type→strata reference is loaded, gating strata breakdowns of lit/SoL/wealth.)
+
+-- pop_type -> strata map, so literacy/SoL/wealth can be broken down by strata.
+-- CAMPAIGN-SCOPED: each mod defines its own strata (this DB's two campaigns use
+-- entirely different sets — vanilla lower/middle/upper plus mod-specific classes
+-- like 'starbrands'/'clergy' vs 'kvotmat'/'jaguda'), and even map the same pop_type
+-- to different strata, so the key must include campaign_id. Populated per campaign
+-- from a save's pop `social_class` by the `popstrata` subcommand (not a full reload).
+CREATE TABLE IF NOT EXISTS dim_pop_type (
+    campaign_id INTEGER NOT NULL,
+    pop_type    TEXT NOT NULL,
+    strata      TEXT,                            -- e.g. 'lower'/'middle'/'upper' or a mod class
+    PRIMARY KEY (campaign_id, pop_type)
+);
+
+-- Pops split by interest-group support: per state per IG index, the support-weighted
+-- pop/literate/wealth (Σ pop·fraction). Source: pops.database[*].
+-- interest_group_support_data.interest_group_support_array (index -> fraction).
+CREATE TABLE IF NOT EXISTS fact_pop_ig (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    state_id    INTEGER NOT NULL,                -- pop.location
+    ig_index    INTEGER NOT NULL,                -- support-array index (IG identity)
+    pop_size    REAL,                            -- Σ (workforce+dependents)·support_frac
+    literate    REAL,                            -- Σ num_literate·support_frac
+    wealth      REAL,                            -- support-weighted avg wealth
+    PRIMARY KEY (snapshot_id, state_id, ig_index)
+) WITHOUT ROWID;
+
+-- Pops split by political-movement support. Source: pops.database[*].
+-- political_movement_support (movement id -> fraction).
+CREATE TABLE IF NOT EXISTS fact_pop_movement (
+    snapshot_id INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    state_id    INTEGER NOT NULL,
+    movement_id INTEGER NOT NULL,
+    pop_size    REAL,
+    literate    REAL,
+    wealth      REAL,
+    PRIMARY KEY (snapshot_id, state_id, movement_id)
+) WITHOUT ROWID;
+
+-- Per-company detail (the existing fact_company is a per-country aggregate).
+-- Source: companies.database[*] (country, company_type, profit_trend current,
+-- regional_hqs count, prosperity).
+CREATE TABLE IF NOT EXISTS fact_company_detail (
+    snapshot_id       INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    company_id        INTEGER NOT NULL,
+    country_id        INTEGER,                   -- FK dim_country
+    company_type      TEXT,
+    cumulative_profit REAL,                      -- profit_trend current
+    building_count    INTEGER,                   -- # regional HQ buildings
+    prosperity        REAL,
+    PRIMARY KEY (snapshot_id, company_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_fcd_country ON fact_company_detail(country_id, snapshot_id);
+
+-- Budget rolled up per building type (summed across budget categories). Source:
+-- country_building_budget.{expenses,incomes}.<cat>.values.<building>. Distinct from
+-- fact_country_budget, which sums those values to a single per-line-item total.
+CREATE TABLE IF NOT EXISTS fact_budget_building (
+    snapshot_id      INTEGER NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+    country_id       INTEGER NOT NULL,
+    kind             TEXT    NOT NULL,           -- 'income' | 'expense'
+    building_type_id INTEGER NOT NULL REFERENCES dim_building_type(building_type_id),
+    amount           REAL,                       -- Σ over categories for this building
+    PRIMARY KEY (snapshot_id, country_id, kind, building_type_id)
 ) WITHOUT ROWID;
 
 -- ─────────────── RUN BOOKKEEPING ───────────────

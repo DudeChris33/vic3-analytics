@@ -13,6 +13,15 @@ use jomini::common::{DateHour, PdsDate};
 
 use crate::nav::{self, Val};
 
+/// Vic3 stores pop-count fields as fixed-point f64 (raw i64 ÷ 100000), but they are
+/// actual people counts — the raw integer is the real value. Multiply decoded
+/// counts by this to recover real people (matches the in-game ~1.8B world pop).
+const POP_SCALE: f64 = 100_000.0;
+
+/// Pop types excluded from all aggregation (and thus all charts). `peasants_irreplaceable`
+/// is a bookkeeping pop type that distorts breakdowns.
+const EXCLUDED_POP_TYPES: &[&str] = &["peasants_irreplaceable"];
+
 /// One country's metrics at a single point in game-time.
 #[derive(Debug, Default)]
 pub struct CountryRecord {
@@ -63,8 +72,17 @@ pub struct CountryRecord {
     pub slave_sol: Option<f64>,
     /// `counters.legitimacy` (integer; stored as REAL).
     pub legitimacy: Option<f64>,
+    /// `country_type` scalar (`recognized` / `unrecognized`).
+    pub country_type: Option<String>,
+    /// `pop_radicals_and_loyalists_statistics.radicals_increase` / `_decrease`
+    /// (weekly flow; their difference is the net radicalization rate).
+    pub radicals_increase: Option<f64>,
+    pub radicals_decrease: Option<f64>,
     // Phase 3 (Tier B): budget income/expense line items (line_item, kind, amount).
     pub budget_lines: Vec<(String, &'static str, f64)>,
+    /// Budget spend per building, `(building_code, kind, amount)`, summed across
+    /// budget categories (db.rs rolls these up per building type).
+    pub budget_building: Vec<(String, &'static str, f64)>,
     // Group 3 rankings, Group 12 tech_count and Group 15 event counts reference
     // countries by ref (different managers), so they are carried in their own
     // collections and joined to fact_country via ref_to_id at load.
@@ -101,6 +119,17 @@ pub struct BuildingAgg {
     pub profit: Option<f64>,
     pub income_taxes: Option<f64>,
     pub dividends: Option<f64>,
+}
+
+/// Per-state, per-good production output (quantity), summed across all buildings in
+/// the state. Source: `building_manager.database[*].output_goods.goods.<idx>.value`
+/// (already the net of the building's active production methods). Rolled up to a
+/// country via `fact_state`; valued at the good's base price in the dashboard.
+#[derive(Debug)]
+pub struct StateGoodsOutput {
+    pub state_id: i64,
+    pub goods_id: i64,
+    pub output: f64,
 }
 
 /// One building-ownership entry (source: `building_ownership_manager.database[*]`).
@@ -149,6 +178,51 @@ pub struct CompanyAgg {
     pub count: i64,
     pub profit: f64,
     pub revenue: f64,
+}
+
+/// One company (source: `companies.database[*]`), kept individually for per-company
+/// charts. `building_count` = number of `regional_hqs` (the buildings it operates).
+#[derive(Debug)]
+pub struct CompanyDetailRecord {
+    pub company_id: i64,
+    pub country_ref: i64,
+    pub company_type: String,
+    pub prosperity: Option<f64>,
+    pub cumulative_profit: f64, // profit_trend current
+    pub building_count: i64,
+}
+
+/// Pops aggregated per (state, interest-group-support index), support-weighted
+/// (source: pop `interest_group_support_data.interest_group_support_array`). The
+/// movement variant is identical but keyed by `political_movement_support` id.
+#[derive(Debug)]
+pub struct PopSupportAgg {
+    pub state_id: i64,
+    pub key: i64,    // ig index, or political-movement id
+    pub size: f64,   // Σ pop_size · support_fraction
+    pub literate: f64, // Σ num_literate · support_fraction
+    pub wealth: Option<f64>, // size-weighted avg wealth across the supporting pops
+}
+
+/// Accumulator for `PopSupportAgg`: support-weighted sums per (state, key).
+#[derive(Default)]
+struct SupportAcc {
+    size: f64,        // Σ size·frac
+    literate: f64,    // Σ literate·frac
+    wealth_w: f64,    // Σ wealth·size·frac (divided by `size` to get the weighted avg)
+}
+
+/// Drain a support accumulator map into `PopSupportAgg` rows.
+fn support_rows(agg: HashMap<(i64, i64), SupportAcc>) -> Vec<PopSupportAgg> {
+    agg.into_iter()
+        .map(|((state_id, key), a)| PopSupportAgg {
+            state_id,
+            key,
+            size: a.size,
+            literate: a.literate,
+            wealth: if a.size > 0.0 { Some(a.wealth_w / a.size) } else { None },
+        })
+        .collect()
 }
 
 /// A state_region id -> human code (template name), for `dim_state`.
@@ -287,6 +361,10 @@ pub struct Globals {
     pub war_count: Option<i64>,
     /// Count of `war_manager.database` entries with `dead = false` (active wars).
     pub active_war_count: Option<i64>,
+    /// Top-level `counters` cumulative tallies (the mod tracks these world-wide).
+    pub harvest_conditions: Option<i64>,
+    pub constructions_progressed: Option<i64>,
+    pub diplomatic_play_participants: Option<i64>,
 }
 
 /// Everything we lift out of a single save file.
@@ -302,6 +380,8 @@ pub struct SaveData {
     pub countries: Vec<CountryRecord>,
     pub laws: Vec<LawRecord>,
     pub buildings: Vec<BuildingAgg>,
+    /// Per-(state, good) production output quantity (from buildings' `output_goods`).
+    pub building_output: Vec<StateGoodsOutput>,
     pub pops: Vec<PopAgg>,
     pub states: Vec<StateInfo>,
     pub state_facts: Vec<StateRecord>,
@@ -309,6 +389,11 @@ pub struct SaveData {
     pub rankings: Vec<RankingRecord>,
     pub interest_groups: Vec<IgRecord>,
     pub companies: Vec<CompanyAgg>,
+    pub company_details: Vec<CompanyDetailRecord>,
+    /// Pops by interest-group support (per state × IG index), support-weighted.
+    pub pop_ig: Vec<PopSupportAgg>,
+    /// Pops by political-movement support (per state × movement id), support-weighted.
+    pub pop_movement: Vec<PopSupportAgg>,
     pub building_ownership: Vec<BuildingOwnershipRecord>,
     /// building id -> state id (for resolving ownership location to a country).
     pub building_state: HashMap<i64, i64>,
@@ -355,8 +440,14 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
     let mut rankings: Vec<RankingRecord> = Vec::new();
     let mut interest_groups: Vec<IgRecord> = Vec::new();
     let mut companies: Vec<CompanyAgg> = Vec::new();
+    let mut company_details: Vec<CompanyDetailRecord> = Vec::new();
+    // Pop support aggregation: (state_id, key) -> (size·frac, literate·frac, wealth·size·frac).
+    let mut ig_agg: HashMap<(i64, i64), SupportAcc> = HashMap::new();
+    let mut mov_agg: HashMap<(i64, i64), SupportAcc> = HashMap::new();
     let mut building_ownership: Vec<BuildingOwnershipRecord> = Vec::new();
     let mut building_state: HashMap<i64, i64> = HashMap::new();
+    // (state_id, goods_idx) -> summed output quantity across the state's buildings.
+    let mut goods_output: HashMap<(i64, i64), f64> = HashMap::new();
     let mut tech_counts: Vec<(i64, i64)> = Vec::new();
     let mut globals = Globals::default();
     let mut pacts: Vec<PactRecord> = Vec::new();
@@ -599,14 +690,32 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
             "companies" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    companies = extract_companies(&mut r, res)?;
+                    companies = extract_companies(&mut r, res, &mut company_details)?;
                     r.skip_container()?;
+                }
+            }
+            // Top-level world-counter tallies (cumulative). num_countries/num_power_blocs
+            // are NOT taken from here — those are derived by counting live entries, which
+            // is more meaningful than the mod's cumulative counter values.
+            "counters" => {
+                if let Some(Token::Open) = value {
+                    let m = read_object_scalars(
+                        &mut r,
+                        res,
+                        &["harvest_conditions", "constructions_progressed", "diplomatic_play_participants"],
+                    )?;
+                    globals.harvest_conditions = m.get("harvest_conditions").map(|v| *v as i64);
+                    globals.constructions_progressed =
+                        m.get("constructions_progressed").map(|v| *v as i64);
+                    globals.diplomatic_play_participants =
+                        m.get("diplomatic_play_participants").map(|v| *v as i64);
                 }
             }
             "building_manager" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    buildings = Some(extract_buildings(&mut r, res, &mut building_state)?);
+                    buildings =
+                        Some(extract_buildings(&mut r, res, &mut building_state, &mut goods_output)?);
                     r.skip_container()?;
                 }
             }
@@ -627,7 +736,13 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
             "pops" => {
                 if let Some(Token::Open) = value {
                     nav::enter(&mut r, res, "database")?;
-                    pops = Some(extract_pops(&mut r, res, &mut mil_employees)?);
+                    pops = Some(extract_pops(
+                        &mut r,
+                        res,
+                        &mut mil_employees,
+                        &mut ig_agg,
+                        &mut mov_agg,
+                    )?);
                     r.skip_container()?;
                 }
             }
@@ -724,6 +839,10 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
         countries: countries.context("no country_manager.database found")?,
         laws: laws.unwrap_or_default(),
         buildings: buildings.unwrap_or_default(),
+        building_output: goods_output
+            .into_iter()
+            .map(|((state_id, goods_id), output)| StateGoodsOutput { state_id, goods_id, output })
+            .collect(),
         pops: pops.unwrap_or_default(),
         states: states.unwrap_or_default(),
         state_facts,
@@ -731,6 +850,9 @@ pub fn extract<RES: TokenResolver>(data: &[u8], res: &RES) -> Result<SaveData> {
         rankings,
         interest_groups,
         companies,
+        company_details,
+        pop_ig: support_rows(ig_agg),
+        pop_movement: support_rows(mov_agg),
         building_ownership,
         building_state,
         tech_counts,
@@ -903,6 +1025,7 @@ where
             ("definition", Val::Scalar(s, _)) => rec.tag = s,
             ("is_main_tag", Val::Scalar(s, _)) => rec.is_main = s == "true",
             ("government", Val::Scalar(s, _)) => rec.government = Some(s),
+            ("country_type", Val::Scalar(s, _)) => rec.country_type = Some(s),
             ("infamy", Val::Scalar(s, _)) => rec.infamy = s.parse().ok(),
             ("merchant_marine_shortage", Val::Scalar(s, _)) => {
                 rec.merchant_marine_shortage = s.parse().ok()
@@ -910,6 +1033,13 @@ where
             ("counters", Val::Object) => {
                 let m = read_object_scalars(r, res, &["legitimacy"])?;
                 rec.legitimacy = m.get("legitimacy").copied();
+            }
+            // Net radicalization flow: weekly radicals gained vs. lost.
+            ("pop_radicals_and_loyalists_statistics", Val::Object) => {
+                // People-count flows — same fixed-point scaling as population.
+                let m = read_object_scalars(r, res, &["radicals_increase", "radicals_decrease"])?;
+                rec.radicals_increase = m.get("radicals_increase").map(|v| v * POP_SCALE);
+                rec.radicals_decrease = m.get("radicals_decrease").map(|v| v * POP_SCALE);
             }
             ("gdp", Val::Object) => rec.gdp = read_trend_current(r, res)?,
             ("prestige", Val::Object) => rec.prestige = read_trend_current(r, res)?,
@@ -949,38 +1079,47 @@ where
                         "slave_standard_of_living",
                     ],
                 )?;
+                // pop_statistics population counts are Vic3 fixed-point f64 (raw
+                // i64 ÷ 100000), but they are *people counts* — the raw integer is
+                // the real value. So multiply the decoded value back by POP_SCALE to
+                // recover actual people (e.g. 547.56 -> 54,756,293). Ratios
+                // (literacy/SoL) are scale-invariant; only money/level fields
+                // (total_wealth, military_political_strength, slave SoL) keep the
+                // plain decoded value.
+                let cnt = |k: &str| m.get(k).map(|v| v * POP_SCALE);
                 // Total population = sum of the three strata scalars (there is no
                 // single scalar total; `population_by_strata` is an array). avg_sol
                 // comes from the `avgsoltrend` trend, handled above.
                 rec.population = match (
-                    m.get("population_lower_strata"),
-                    m.get("population_middle_strata"),
-                    m.get("population_upper_strata"),
+                    cnt("population_lower_strata"),
+                    cnt("population_middle_strata"),
+                    cnt("population_upper_strata"),
                 ) {
                     (None, None, None) => None,
                     (lo, mi, up) => {
-                        Some(lo.copied().unwrap_or(0.0) + mi.copied().unwrap_or(0.0)
-                            + up.copied().unwrap_or(0.0))
+                        Some(lo.unwrap_or(0.0) + mi.unwrap_or(0.0) + up.unwrap_or(0.0))
                     }
                 };
-                rec.population_lower = m.get("population_lower_strata").copied();
-                rec.population_middle = m.get("population_middle_strata").copied();
-                rec.population_upper = m.get("population_upper_strata").copied();
-                rec.population_radicals = m.get("population_radicals").copied();
-                rec.population_loyalists = m.get("population_loyalists").copied();
-                rec.pop_participants = m.get("population_political_participants").copied();
-                rec.primary_pop = m.get("primary_cultures_population").copied();
-                rec.workforce_salaried = m.get("population_salaried_workforce").copied();
-                rec.workforce_subsist = m.get("population_subsisting_workforce").copied();
-                rec.workforce_unemployed = m.get("population_unemployed_workforce").copied();
-                rec.workforce_gov = m.get("population_government_workforce").copied();
-                rec.workforce_military = m.get("population_military_workforce").copied();
-                rec.workforce_laborer = m.get("population_laborer_workforce").copied();
-                rec.total_wealth = m.get("total_wealth").copied();
+                rec.population_lower = cnt("population_lower_strata");
+                rec.population_middle = cnt("population_middle_strata");
+                rec.population_upper = cnt("population_upper_strata");
+                rec.population_radicals = cnt("population_radicals");
+                rec.population_loyalists = cnt("population_loyalists");
+                rec.pop_participants = cnt("population_political_participants");
+                rec.primary_pop = cnt("primary_cultures_population");
+                rec.workforce_salaried = cnt("population_salaried_workforce");
+                rec.workforce_subsist = cnt("population_subsisting_workforce");
+                rec.workforce_unemployed = cnt("population_unemployed_workforce");
+                rec.workforce_gov = cnt("population_government_workforce");
+                rec.workforce_military = cnt("population_military_workforce");
+                rec.workforce_laborer = cnt("population_laborer_workforce");
+                // total_wealth is a pop-weighted sum (≈ people × wealth level), so it
+                // scales with population; keeping wealth-per-capita correct.
+                rec.total_wealth = cnt("total_wealth");
                 rec.military_pol_strength = m.get("military_political_strength").copied();
-                rec.pop_eligible_voters = m.get("population_eligible_voters").copied();
-                rec.population_slaves = m.get("population_slaves").copied();
-                rec.population_slave_workforce = m.get("population_slave_workforce").copied();
+                rec.pop_eligible_voters = cnt("population_eligible_voters");
+                rec.population_slaves = cnt("population_slaves");
+                rec.population_slave_workforce = cnt("population_slave_workforce");
                 rec.slave_sol = m.get("slave_standard_of_living").copied();
             }
             // Any other container we don't care about: skip it whole.
@@ -1044,9 +1183,11 @@ where
         match (key.as_str(), val) {
             ("income", Val::Scalar(s, _)) => rec.building_income = s.parse().ok(),
             ("expense", Val::Scalar(s, _)) => rec.building_expense = s.parse().ok(),
-            ("incomes", Val::Object) => parse_budget_lines(r, res, &mut rec.budget_lines, "income")?,
+            ("incomes", Val::Object) => {
+                parse_budget_lines(r, res, &mut rec.budget_lines, &mut rec.budget_building, "income")?
+            }
             ("expenses", Val::Object) => {
-                parse_budget_lines(r, res, &mut rec.budget_lines, "expense")?
+                parse_budget_lines(r, res, &mut rec.budget_lines, &mut rec.budget_building, "expense")?
             }
             (_, Val::Object) => r.skip_container()?,
             (_, Val::Scalar(..)) => {}
@@ -1056,12 +1197,15 @@ where
 }
 
 /// Parse an `incomes`/`expenses` object (positioned inside it). Each child is a
-/// budget category whose `values` sub-object holds per-building amounts; we push
-/// `(category, kind, sum-of-values)` for every category present (including 0).
+/// budget category whose `values` sub-object holds per-building amounts. We push
+/// `(category, kind, sum-of-values)` to `out` (the per-line-item total, Tier B) and
+/// each `(building, kind, amount)` to `bld_out` (the per-building split, used to
+/// roll up budget-by-building-type).
 fn parse_budget_lines<RES, R>(
     r: &mut TokenReader<R>,
     res: &RES,
     out: &mut Vec<(String, &'static str, f64)>,
+    bld_out: &mut Vec<(String, &'static str, f64)>,
     kind: &'static str,
 ) -> Result<()>
 where
@@ -1073,7 +1217,21 @@ where
         let mut sum = 0.0f64;
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
-                ("values", Val::Object) => sum += nav::read_scalar_sum(r, res)?,
+                // `values = { building = amount … }`: read each building's amount,
+                // accumulate the category total, and record the per-building split.
+                ("values", Val::Object) => {
+                    while let Some((building, bv)) = nav::next_entry(r, res)? {
+                        match bv {
+                            Val::Scalar(s, _) => {
+                                if let Ok(amt) = s.parse::<f64>() {
+                                    sum += amt;
+                                    bld_out.push((building, kind, amt));
+                                }
+                            }
+                            Val::Object => r.skip_container()?,
+                        }
+                    }
+                }
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
@@ -1138,6 +1296,7 @@ fn extract_buildings<RES, R>(
     r: &mut TokenReader<R>,
     res: &RES,
     building_state: &mut HashMap<i64, i64>,
+    goods_output: &mut HashMap<(i64, i64), f64>,
 ) -> Result<Vec<BuildingAgg>>
 where
     RES: TokenResolver,
@@ -1164,6 +1323,9 @@ where
         let (mut staffing, mut throughput) = (0.0f64, 0.0f64);
         let (mut goods_cost, mut profit, mut income_taxes, mut dividends) =
             (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        // (goods_idx, output quantity) for this building; folded into `goods_output`
+        // by state after the loop (the `state` field may be read after output_goods).
+        let mut out_goods: Vec<(i64, f64)> = Vec::new();
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("building", Val::Scalar(s, _)) => btype = Some(s),
@@ -1175,6 +1337,8 @@ where
                 ("profit_after_investments", Val::Scalar(s, _)) => profit = s.parse().unwrap_or(0.0),
                 ("income_taxes", Val::Scalar(s, _)) => income_taxes = s.parse().unwrap_or(0.0),
                 ("dividends", Val::Scalar(s, _)) => dividends = s.parse().unwrap_or(0.0),
+                // output_goods = { behavior=… goods = { <idx> = { value=… prestige_goods={…} } } }
+                ("output_goods", Val::Object) => read_output_goods(r, res, &mut out_goods)?,
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
@@ -1182,6 +1346,9 @@ where
         if let Some(st) = state {
             if building_id >= 0 {
                 building_state.insert(building_id, st);
+            }
+            for (idx, qty) in out_goods {
+                *goods_output.entry((st, idx)).or_insert(0.0) += qty;
             }
             if let Some(bt) = btype {
                 let e = agg.entry((st, bt)).or_default();
@@ -1214,6 +1381,54 @@ where
             }
         })
         .collect())
+}
+
+/// Parse a building's `output_goods` object (reader positioned just inside it),
+/// pushing `(goods_idx, value)` for each produced good. Structure:
+/// `{ behavior=… goods = { <idx> = { value=<qty> prestige_goods={ … } } … } }`.
+/// `prestige_goods` is a scalar array → skipped via `skip_container`.
+fn read_output_goods<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+    out: &mut Vec<(i64, f64)>,
+) -> Result<()>
+where
+    RES: TokenResolver,
+    R: std::io::Read,
+{
+    while let Some((k, v)) = nav::next_entry(r, res)? {
+        match (k.as_str(), v) {
+            ("goods", Val::Object) => {
+                while let Some((gk, gv)) = nav::next_entry(r, res)? {
+                    let idx: i64 = gk.parse().unwrap_or(-1);
+                    match gv {
+                        Val::Object => {
+                            let mut value = 0.0f64;
+                            while let Some((k2, v2)) = nav::next_entry(r, res)? {
+                                match (k2.as_str(), v2) {
+                                    ("value", Val::Scalar(s, _)) => value = s.parse().unwrap_or(0.0),
+                                    (_, Val::Object) => r.skip_container()?, // prestige_goods array
+                                    (_, Val::Scalar(..)) => {}
+                                }
+                            }
+                            if idx >= 0 {
+                                out.push((idx, value));
+                            }
+                        }
+                        // Defensive: a bare `<idx> = <qty>` scalar form.
+                        Val::Scalar(s, _) => {
+                            if idx >= 0 {
+                                out.push((idx, s.parse().unwrap_or(0.0)));
+                            }
+                        }
+                    }
+                }
+            }
+            (_, Val::Object) => r.skip_container()?,
+            (_, Val::Scalar(..)) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Iterate `building_ownership_manager.database`; one record per ownership entry
@@ -1253,7 +1468,9 @@ where
 }
 
 /// Iterate `technology.database`; count acquired technologies per country. Each
-/// entry has `country` plus an `acquired_technologies` array of `{technology,..}`.
+/// entry has `country` plus an `acquired_technologies` **flat scalar array** of
+/// tech-name tokens (`{ - enclosure - manufacturies … }`) — count its elements.
+/// (`progressed_technologies` is a separate list of still-in-progress techs.)
 fn extract_technology<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<(i64, i64)>>
 where
     RES: TokenResolver,
@@ -1267,27 +1484,8 @@ where
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
-                // The array form: count its `{...}` elements with the raw reader.
                 ("acquired_technologies", Val::Object) => {
-                    let mut depth = 0usize;
-                    loop {
-                        match r.next()? {
-                            None => break,
-                            Some(Token::Open) => {
-                                if depth == 0 {
-                                    tech_count += 1;
-                                }
-                                depth += 1;
-                            }
-                            Some(Token::Close) => {
-                                if depth == 0 {
-                                    break;
-                                }
-                                depth -= 1;
-                            }
-                            _ => {}
-                        }
-                    }
+                    tech_count = nav::count_array_len(r, res)?;
                 }
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
@@ -1303,16 +1501,22 @@ where
 /// Iterate `pops.database`; aggregate size/literacy/count per (state, type,
 /// culture, religion). Also append soldiers'/officers' (workplace, size) to
 /// `mil_employees` for the military join.
+#[allow(clippy::too_many_arguments)]
 fn extract_pops<RES, R>(
     r: &mut TokenReader<R>,
     res: &RES,
     mil_employees: &mut Vec<(i64, f64)>,
+    ig_agg: &mut HashMap<(i64, i64), SupportAcc>,
+    mov_agg: &mut HashMap<(i64, i64), SupportAcc>,
 ) -> Result<Vec<PopAgg>>
 where
     RES: TokenResolver,
     R: std::io::Read,
 {
     type Key = (i64, String, i64, String);
+    // Scratch buffers for one pop's support arrays, reused across pops.
+    let mut ig_buf: Vec<(i64, f64)> = Vec::new();
+    let mut mov_buf: Vec<(i64, f64)> = Vec::new();
     // (size, literate, count, wealth_w, polstr, fs_w, acc_w) — *_w are size-weighted sums.
     #[derive(Default)]
     struct Acc {
@@ -1335,6 +1539,8 @@ where
         let (mut workforce, mut dependents, mut literate) = (0.0f64, 0.0f64, 0.0f64);
         let (mut wealth, mut polstr, mut food_sec, mut acceptance) =
             (None::<f64>, 0.0f64, None::<f64>, None::<f64>);
+        ig_buf.clear();
+        mov_buf.clear();
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("type", Val::Scalar(s, _)) => pop_type = s,
@@ -1351,15 +1557,52 @@ where
                 // `food_security` object occurrence is skipped by the catch-all.
                 ("food_security", Val::Scalar(s, _)) => food_sec = s.parse().ok(),
                 ("acceptance_data", Val::Scalar(s, _)) => acceptance = s.parse().ok(),
+                // Support arrays (index/id -> fraction): interest-group support is
+                // nested one level under interest_group_support_data; movement
+                // support is direct. Both use the mixed-array reader.
+                ("interest_group_support_data", Val::Object) => {
+                    while let Some((ik, iv)) = nav::next_entry(r, res)? {
+                        match (ik.as_str(), iv) {
+                            ("interest_group_support_array", Val::Object) => {
+                                nav::read_index_frac_map(r, res, &mut ig_buf)?
+                            }
+                            (_, Val::Object) => r.skip_container()?,
+                            (_, Val::Scalar(..)) => {}
+                        }
+                    }
+                }
+                ("political_movement_support", Val::Object) => {
+                    nav::read_index_frac_map(r, res, &mut mov_buf)?
+                }
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
         }
-        let size = workforce + dependents;
+        // Exclude bookkeeping pop types from every aggregate (and thus every chart).
+        if EXCLUDED_POP_TYPES.contains(&pop_type.as_str()) {
+            continue;
+        }
+        // Counts are Vic3 fixed-point (÷100000) but represent real people — rescale.
+        let size = (workforce + dependents) * POP_SCALE;
+        let literate = literate * POP_SCALE;
         if (pop_type == "soldiers" || pop_type == "officers") && workplace.is_some() {
             mil_employees.push((workplace.unwrap(), size));
         }
         if let Some(loc) = location {
+            // Support-weighted fold into the IG / movement aggregates.
+            let fold = |buf: &[(i64, f64)], dst: &mut HashMap<(i64, i64), SupportAcc>| {
+                for &(key, frac) in buf {
+                    let a = dst.entry((loc, key)).or_default();
+                    a.size += size * frac;
+                    a.literate += literate * frac;
+                    if let Some(w) = wealth {
+                        a.wealth_w += w * size * frac;
+                    }
+                }
+            };
+            fold(&ig_buf, ig_agg);
+            fold(&mov_buf, mov_agg);
+
             let e = agg.entry((loc, pop_type, culture_id, religion)).or_default();
             e.size += size;
             e.literate += literate;
@@ -1582,21 +1825,33 @@ where
 }
 
 /// Iterate `companies.database`; aggregate count + current profit/revenue per
-/// country. `profit_trend`/`revenue_trend` use the same trend format as gdp.
-fn extract_companies<RES, R>(r: &mut TokenReader<R>, res: &RES) -> Result<Vec<CompanyAgg>>
+/// country (`profit_trend`/`revenue_trend` use the gdp trend format) and emit one
+/// `CompanyDetailRecord` per company for per-company charts.
+fn extract_companies<RES, R>(
+    r: &mut TokenReader<R>,
+    res: &RES,
+    details: &mut Vec<CompanyDetailRecord>,
+) -> Result<Vec<CompanyAgg>>
 where
     RES: TokenResolver,
     R: std::io::Read,
 {
     let mut agg: HashMap<i64, (i64, f64, f64)> = HashMap::new();
-    while let Some((_id, val)) = nav::next_entry(r, res)? {
+    while let Some((id, val)) = nav::next_entry(r, res)? {
         let Val::Object = val else { continue };
+        let company_id: i64 = id.parse().unwrap_or(-1);
         let mut country: Option<i64> = None;
         let mut profit = 0.0f64;
         let mut revenue = 0.0f64;
+        let mut company_type: Option<String> = None;
+        let mut prosperity: Option<f64> = None;
+        let mut building_count = 0i64;
         while let Some((k, v)) = nav::next_entry(r, res)? {
             match (k.as_str(), v) {
                 ("country", Val::Scalar(s, _)) => country = s.parse().ok(),
+                ("company_type", Val::Scalar(s, _)) => company_type = Some(s),
+                ("prosperity", Val::Scalar(s, _)) => prosperity = s.parse().ok(),
+                ("regional_hqs", Val::Object) => building_count = nav::count_array_len(r, res)?,
                 ("profit_trend", Val::Object) => {
                     profit = read_trend_current(r, res)?.unwrap_or(0.0)
                 }
@@ -1612,6 +1867,14 @@ where
             e.0 += 1;
             e.1 += profit;
             e.2 += revenue;
+            details.push(CompanyDetailRecord {
+                company_id,
+                country_ref: c,
+                company_type: company_type.unwrap_or_default(),
+                prosperity,
+                cumulative_profit: profit,
+                building_count,
+            });
         }
     }
     Ok(agg
@@ -1908,7 +2171,11 @@ where
             match (k.as_str(), v) {
                 ("type", Val::Scalar(s, _)) => name = Some(s),
                 ("current_fervor", Val::Scalar(s, _)) => fervor = s.parse().ok(),
-                ("casualties_from_wars", Val::Scalar(s, _)) => casualties = s.parse().ok(),
+                // War casualties are a people count in Vic3 fixed-point (÷100000) —
+                // rescale to real people, like population.
+                ("casualties_from_wars", Val::Scalar(s, _)) => {
+                    casualties = s.parse::<f64>().ok().map(|v| v * POP_SCALE)
+                }
                 (_, Val::Object) => r.skip_container()?,
                 (_, Val::Scalar(..)) => {}
             }
