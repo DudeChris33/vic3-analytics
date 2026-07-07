@@ -3,6 +3,20 @@
 _Hygiene: max 5 bullets per section. Outcomes over narrative. Archive when resolved._
 
 ## Current Focus
+- **PER-CAMPAIGN GOODS, DERIVED DURING LOAD (2026-07-06).** `dim_goods`/`dim_loc` are now
+  **campaign-scoped** (PK gains `campaign_id`) and derived **per campaign as it enters the DB**,
+  because different campaigns' mod sets order/define goods differently (a save lists ~20+ mods; the
+  save has goods *codes* in `traded_goods` but NOT in channel-index order, so index→code still needs
+  the mod's goods load order). New config **`gamedata.json`** `{ base_dir, campaigns: { "<folder>":
+  ["<mod dir>"…] } }` (keyed by top-level input_saves folder = `dim_campaign.name`) maps each campaign
+  to its mod dirs. `load` reads it (`GamedataConfig` on `Db`); `write_save`'s new-campaign branch calls
+  `write_campaign_reference`→`insert_reference` once per campaign (non-fatal on bad mod dir). `gamefiles`
+  generalized to a list of roots + `GamedataConfig`/`parse_reference`. The **`gamedata`** subcommand
+  (no args) now re-applies the config to existing campaigns (`apply_gamedata_config`) — refresh labels
+  without a reload. Dashboard `goods_names`/`loc_names`/`company_names`/`labels_for` + the `Brk::Goods`
+  `dim_goods` join + market members all scoped `WHERE campaign_id = ?`. Reverses the earlier "global"
+  decision (a second mod set is now in play). Destructive schema change → fresh reload. Build via
+  `vcvars64.bat && cargo build` (MSVC). Old DB at `analysis.db.pre_percampaign_bak`.
 - **PRODUCTION CHART VARIANTS + MARKET SCOPE DONE (2026-07-06).** 7 new metrics over
   `fact_building_output`: value at **base price**, value at **world market price** (new per-metric
   `join` field via `mj(...)` helper → joins `fact_market_price mp`, expr `SUM(f.output*mp.price)`), and

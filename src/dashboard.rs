@@ -625,20 +625,19 @@ fn api_members(conn: &Connection, params: &[(String, String)]) -> Result<Value> 
              JOIN dim_country d ON d.country_id = f.country_id
              WHERE s.campaign_id = ? GROUP BY d.tag ORDER BY MAX(f.gdp) DESC NULLS LAST"
         }
-        // Economic markets, labeled by their largest-economy member country (the stored
-        // market_capital ref resolves inconsistently). Ordered biggest-market-first.
+        // Economic markets, keyed by market_id with the largest-economy member's TAG as
+        // the raw label (localized in the post-step, like `country`). Biggest-market-first.
         "market" => {
-            "SELECT k, label FROM (
+            "SELECT k, tag FROM (
                 SELECT CAST(fc.market_id AS TEXT) AS k,
-                       COALESCE(l.name, d.tag, 'Market ' || fc.market_id) AS label,
+                       d.tag AS tag,
                        COUNT(*) OVER (PARTITION BY fc.market_id) AS members,
                        ROW_NUMBER() OVER (PARTITION BY fc.market_id ORDER BY fc.gdp DESC) AS rn
                 FROM (SELECT market_id, country_id, MAX(gdp) AS gdp
                       FROM fact_country f2 JOIN snapshots s2 ON s2.snapshot_id = f2.snapshot_id
                       WHERE s2.campaign_id = ? AND f2.market_id IS NOT NULL
                       GROUP BY market_id, country_id) fc
-                JOIN dim_country d ON d.country_id = fc.country_id
-                LEFT JOIN dim_loc l ON l.key = d.tag)
+                JOIN dim_country d ON d.country_id = fc.country_id)
              WHERE rn = 1 ORDER BY members DESC, CAST(k AS INTEGER)"
         }
         "pop_type" => {
@@ -710,11 +709,19 @@ fn api_members(conn: &Connection, params: &[(String, String)]) -> Result<Value> 
 
     // Localize labels the same way the chart legend does, so the rail agrees.
     let keys: Vec<String> = rows.iter().map(|(k, _)| k.clone()).collect();
-    let labels = match src {
-        "goods" => goods_names(conn),
-        "company" => company_names(conn, &keys),
+    let labels: HashMap<String, String> = match src {
+        "goods" => goods_names(conn, campaign),
+        "company" => company_names(conn, campaign, &keys),
+        // market rows are (market_id, member tag); localize the tag, key by market_id.
+        "market" => {
+            let tags: Vec<String> = rows.iter().map(|(_, tag)| tag.clone()).collect();
+            let names = loc_names(conn, campaign, &tags);
+            rows.iter()
+                .filter_map(|(mid, tag)| names.get(tag).map(|n| (mid.clone(), n.clone())))
+                .collect()
+        }
         "country" | "pop_type" | "religion" | "culture_name" | "income_source"
-        | "expense_source" | "country_type" => loc_names(conn, &keys),
+        | "expense_source" | "country_type" => loc_names(conn, campaign, &keys),
         _ => HashMap::new(),
     };
     let members: Vec<Value> = rows
@@ -786,16 +793,22 @@ fn date_index(dates: &[String]) -> HashMap<String, usize> {
     dates.iter().enumerate().map(|(i, d)| (d.clone(), i)).collect()
 }
 
-/// Display names for a set of plain codes/tags from `dim_loc` (populated by the
-/// `gamedata` subcommand). Missing keys are absent; callers fall back to the code.
-fn loc_names(conn: &Connection, keys: &[String]) -> HashMap<String, String> {
+/// Display names for a set of plain codes/tags from the campaign's `dim_loc` rows.
+/// Missing keys are absent; callers fall back to the code.
+fn loc_names(conn: &Connection, campaign: i64, keys: &[String]) -> HashMap<String, String> {
     if keys.is_empty() {
         return HashMap::new();
     }
-    let sql = format!("SELECT key, name FROM dim_loc WHERE key IN ({})", placeholders(keys.len()));
+    let sql = format!(
+        "SELECT key, name FROM dim_loc WHERE campaign_id = ? AND key IN ({})",
+        placeholders(keys.len())
+    );
+    // Bind campaign first, then the keys.
+    let mut binds: Vec<rusqlite::types::Value> = vec![campaign.into()];
+    binds.extend(keys.iter().map(|k| rusqlite::types::Value::Text(k.clone())));
     let mut out = HashMap::new();
     if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(keys.iter()), |r| {
+        if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         }) {
             out.extend(rows.flatten());
@@ -804,14 +817,14 @@ fn loc_names(conn: &Connection, keys: &[String]) -> HashMap<String, String> {
     out
 }
 
-/// Goods display names keyed by channel index (as text), from `dim_goods`.
-fn goods_names(conn: &Connection) -> HashMap<String, String> {
+/// Goods display names keyed by channel index (as text), from the campaign's `dim_goods`.
+fn goods_names(conn: &Connection, campaign: i64) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    if let Ok(mut stmt) =
-        conn.prepare("SELECT CAST(goods_id AS TEXT), name FROM dim_goods WHERE name IS NOT NULL")
-    {
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT CAST(goods_id AS TEXT), name FROM dim_goods WHERE campaign_id = ? AND name IS NOT NULL",
+    ) {
         if let Ok(rows) =
-            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            stmt.query_map([campaign], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
             out.extend(rows.flatten());
         }
@@ -821,13 +834,13 @@ fn goods_names(conn: &Connection) -> HashMap<String, String> {
 
 /// Compose `'TAG|company_type'` keys into `'Company Type (Country)'`, each part
 /// localized via `dim_loc` (raw part on miss).
-fn company_names(conn: &Connection, keys: &[String]) -> HashMap<String, String> {
+fn company_names(conn: &Connection, campaign: i64, keys: &[String]) -> HashMap<String, String> {
     let parts: Vec<String> = keys
         .iter()
         .filter_map(|k| k.split_once('|'))
         .flat_map(|(tag, ct)| [tag.to_string(), ct.to_string()])
         .collect();
-    let names = loc_names(conn, &parts);
+    let names = loc_names(conn, campaign, &parts);
     keys.iter()
         .filter_map(|k| {
             let (tag, ct) = k.split_once('|')?;
@@ -842,14 +855,14 @@ fn company_names(conn: &Connection, keys: &[String]) -> HashMap<String, String> 
 /// rail (`/api/members`) and the chart legend (`/api/chart`) show the same names.
 /// Unmapped keys fall back to the key. Numeric support indices, strata, and column
 /// breakdowns have no name source and pass through unchanged.
-fn labels_for(conn: &Connection, brk: Brk, keys: &[String]) -> HashMap<String, String> {
+fn labels_for(conn: &Connection, campaign: i64, brk: Brk, keys: &[String]) -> HashMap<String, String> {
     match brk {
-        Brk::Goods => goods_names(conn),
-        Brk::Company => company_names(conn, keys),
+        Brk::Goods => goods_names(conn, campaign),
+        Brk::Company => company_names(conn, campaign, keys),
         Brk::IgSupport | Brk::MovementSupport | Brk::Strata | Brk::Cols(_) => HashMap::new(),
         // None(country tag), PopType, Religion, Culture(code), CountryType,
         // Budget(line_item), CultureName: plain codes/tags looked up in dim_loc.
-        _ => loc_names(conn, keys),
+        _ => loc_names(conn, campaign, keys),
     }
 }
 
@@ -1019,7 +1032,11 @@ fn keyed_chart(
             }
             if brk == Brk::Goods {
                 // Exposes `g.base_price` to the metric expr (production-value weighting).
-                joins.push_str(" JOIN dim_goods g ON g.goods_id = f.goods_id");
+                // dim_goods is campaign-scoped (bind in the ON). LEFT so a good absent from
+                // this campaign's dim_goods still charts (unlabeled, base_price NULL) rather
+                // than vanishing. The bind sits in the FROM clause → before any WHERE binds.
+                joins.push_str(" LEFT JOIN dim_goods g ON g.goods_id = f.goods_id AND g.campaign_id = ?");
+                binds.push(campaign.to_string());
             }
             if brk == Brk::Strata {
                 joins.push_str(" JOIN dim_pop_type dp ON dp.pop_type = f.pop_type");
@@ -1090,7 +1107,7 @@ fn keyed_chart(
             entry[i] = json!(v);
         }
     }
-    let labels = labels_for(conn, metric.brk, &order);
+    let labels = labels_for(conn, campaign, metric.brk, &order);
     let series = order
         .iter()
         .map(|k| Series {

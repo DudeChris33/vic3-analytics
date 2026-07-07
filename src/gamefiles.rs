@@ -76,12 +76,12 @@ fn collect_loc_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Build the `code -> display name` map from base then mod English localization.
-/// Mod entries (processed last) override base on duplicate keys. Files that fail
-/// to read as UTF-8 are skipped rather than aborting the whole run.
-pub fn parse_localization(base_root: &Path, mod_root: &Path) -> Result<HashMap<String, String>> {
+/// Build the `code -> display name` map from English localization across `roots`
+/// **in order** (base first, then each mod). Later roots override earlier on
+/// duplicate keys. Files that fail to read as UTF-8 are skipped.
+pub fn parse_localization(roots: &[PathBuf]) -> Result<HashMap<String, String>> {
     let mut map = HashMap::new();
-    for root in [base_root, mod_root] {
+    for root in roots {
         for f in collect_loc_files(root) {
             let Ok(content) = fs::read_to_string(&f) else { continue };
             for line in content.lines() {
@@ -277,10 +277,10 @@ pub fn parse_goods_str(inputs: &[&str]) -> Vec<GoodsDef> {
         .collect()
 }
 
-/// `common/goods/*.txt` in load order: base files (sorted) then mod files (sorted).
-pub fn collect_goods_files(base_root: &Path, mod_root: &Path) -> Result<Vec<PathBuf>> {
+/// `common/goods/*.txt` across `roots` **in load order** (each root's files sorted).
+pub fn collect_goods_files(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    for root in [base_root, mod_root] {
+    for root in roots {
         let dir = root.join("common").join("goods");
         if !dir.is_dir() {
             continue;
@@ -304,6 +304,45 @@ pub fn parse_goods(files: &[PathBuf]) -> Result<Vec<GoodsDef>> {
         .collect::<Result<_>>()?;
     let refs: Vec<&str> = contents.iter().map(String::as_str).collect();
     Ok(parse_goods_str(&refs))
+}
+
+// ─────────────────────────── Config + one-shot parse ───────────────────────────
+
+/// `gamedata.json`: maps each campaign (its top-level `input_saves/` folder, = the
+/// `dim_campaign.name`) to the mod dirs whose goods/localization define that campaign's
+/// goods. Parsed base-first, then each mod in listed load order.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct GamedataConfig {
+    pub base_dir: String,
+    /// campaign folder -> ordered mod dirs.
+    pub campaigns: HashMap<String, Vec<String>>,
+}
+
+impl GamedataConfig {
+    /// Load from a JSON path; `Ok(None)` if the file is absent (goods stay unlabeled).
+    pub fn load(path: &str) -> Result<Option<GamedataConfig>> {
+        match fs::read_to_string(path) {
+            Ok(s) => Ok(Some(serde_json::from_str(&s).with_context(|| format!("parsing {path}"))?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {path}")),
+        }
+    }
+
+    /// The parse roots for a campaign folder: `base_dir` then its mods, in load order.
+    /// `None` if the folder isn't configured.
+    pub fn roots_for(&self, folder: &str) -> Option<Vec<PathBuf>> {
+        let mods = self.campaigns.get(folder)?;
+        let mut roots = vec![PathBuf::from(&self.base_dir)];
+        roots.extend(mods.iter().map(PathBuf::from));
+        Some(roots)
+    }
+}
+
+/// Parse goods (index order) + localization for a set of roots (base-first).
+pub fn parse_reference(roots: &[PathBuf]) -> Result<(Vec<GoodsDef>, HashMap<String, String>)> {
+    let goods = parse_goods(&collect_goods_files(roots)?)?;
+    let loc = parse_localization(roots)?;
+    Ok((goods, loc))
 }
 
 #[cfg(test)]

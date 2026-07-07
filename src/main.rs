@@ -18,7 +18,6 @@ mod gamefiles;
 mod nav;
 mod tokens;
 
-use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -27,6 +26,7 @@ use jomini::common::{DateHour, PdsDate};
 
 const DEFAULT_SAVE: &str = "input_saves/campaign_1/autosave_1/gamestate";
 const TOKENS_PATH: &str = "tokens.json";
+const GAMEDATA_CONFIG: &str = "gamedata.json";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -82,7 +82,7 @@ fn main() -> Result<()> {
         // popstrata [save]  fill dim_pop_type (pop_type -> strata) from one save
         "popstrata" => populate_pop_strata(&save),
         // gamedata <mod_dir> <base_dir>  populate dim_goods/dim_loc from game files
-        "gamedata" => run_gamedata(args.get(1).map(String::as_str), args.get(2).map(String::as_str)),
+        "gamedata" => run_gamedata(),
         // dashboard [port]  serve the analytics dashboard (default port 8787)
         "dashboard" => {
             let port = args.get(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(8787);
@@ -99,28 +99,16 @@ fn probe_country_field(save: &str, field: &str) -> Result<()> {
     probe_field(save, "country_manager", field)
 }
 
-/// `gamedata <mod_dir> <base_dir>` — parse the mod + base-game localization and
-/// goods definitions and populate the reference tables (`dim_goods`, `dim_loc`).
-/// Run this before `load` so labels are ready; it touches no save/snapshot data
-/// and is safe to re-run. Load order is base-then-mod (mod overrides win).
-fn run_gamedata(mod_dir: Option<&str>, base_dir: Option<&str>) -> Result<()> {
-    let usage = "usage: gamedata <mod_dir> <base_dir>";
-    let mod_root = Path::new(mod_dir.context(usage)?);
-    let base_root = Path::new(base_dir.context(usage)?);
-
-    let loc = gamefiles::parse_localization(base_root, mod_root)?;
-    let goods_files = gamefiles::collect_goods_files(base_root, mod_root)?;
-    let goods = gamefiles::parse_goods(&goods_files)?;
-    if goods.is_empty() {
-        anyhow::bail!("no goods parsed — check that {base_root:?}/common/goods exists");
-    }
-
+/// `gamedata` — (re)derive campaign-scoped goods/loc for campaigns already in the DB,
+/// from `gamedata.json` (campaign folder → mod dirs). `load` does this automatically
+/// as each campaign is first ingested; run this to refresh labels without a reload.
+fn run_gamedata() -> Result<()> {
+    let cfg = gamefiles::GamedataConfig::load(GAMEDATA_CONFIG)?.with_context(|| {
+        format!("{GAMEDATA_CONFIG} not found — create it: {{ base_dir, campaigns: {{ \"<folder>\": [\"<mod dir>\"] }} }}")
+    })?;
     let mut db = db::Db::open(DB_PATH)?;
-    let (n_goods, n_loc) = db.write_gamedata(&goods, &loc)?;
-    println!(
-        "gamedata: {n_goods} goods (index 0 = {}), {n_loc} localization entries -> {DB_PATH}",
-        goods[0].code
-    );
+    println!("applying {GAMEDATA_CONFIG} to existing campaigns:");
+    db.apply_gamedata_config(&cfg)?;
     Ok(())
 }
 
@@ -1038,7 +1026,16 @@ fn load(count: Option<usize>) -> Result<()> {
     use rayon::prelude::*;
 
     let resolver = tokens::load(TOKENS_PATH)?;
-    let database = db::Db::open(DB_PATH)?;
+    let mut database = db::Db::open(DB_PATH)?;
+    // Per-campaign goods/loc are derived during load from this config (folder -> mod
+    // dirs). Absent config just leaves goods unlabeled (charts show #<id>).
+    match gamefiles::GamedataConfig::load(GAMEDATA_CONFIG)? {
+        Some(cfg) => {
+            println!("{GAMEDATA_CONFIG}: {} campaign(s) configured for goods derivation", cfg.campaigns.len());
+            database.set_gamedata_config(Some(cfg));
+        }
+        None => eprintln!("note: no {GAMEDATA_CONFIG} found — goods will be unlabeled (#<id>)"),
+    }
     let done = database.done_manifest()?;
 
     // Recursive discovery: any directory under input_saves/ that holds a

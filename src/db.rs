@@ -56,6 +56,8 @@ pub struct Db {
     building_type_ids: HashMap<String, i64>,
     /// state ids already inserted into dim_state this run.
     seen_states: std::collections::HashSet<i64>,
+    /// Optional `gamedata.json`: derives each campaign's goods/loc during `load`.
+    gamedata_config: Option<crate::gamefiles::GamedataConfig>,
 }
 
 /// Apply each additive migration idempotently, ignoring "already applied"
@@ -69,6 +71,45 @@ fn apply_migrations(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Parse a campaign's mods (from the config) and write its scoped goods/loc rows.
+/// Silently no-ops when the folder isn't configured.
+fn write_campaign_reference(
+    conn: &Connection,
+    cfg: &crate::gamefiles::GamedataConfig,
+    campaign_id: i64,
+    folder: &str,
+) -> Result<()> {
+    let Some(roots) = cfg.roots_for(folder) else { return Ok(()) };
+    let (goods, loc) = crate::gamefiles::parse_reference(&roots)?;
+    insert_reference(conn, campaign_id, &goods, &loc)?;
+    Ok(())
+}
+
+/// Insert campaign-scoped `dim_goods` (index→code/name/category/base_price, name via
+/// loc lookup) and `dim_loc` (code→name) rows. Idempotent (`INSERT OR REPLACE`).
+fn insert_reference(
+    conn: &Connection,
+    campaign_id: i64,
+    goods: &[GoodsDef],
+    loc: &HashMap<String, String>,
+) -> Result<(usize, usize)> {
+    let mut ins_g = conn.prepare_cached(
+        "INSERT OR REPLACE INTO dim_goods (campaign_id, goods_id, code, name, category, base_price)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (idx, g) in goods.iter().enumerate() {
+        let name = loc.get(&g.code).map(String::as_str);
+        ins_g.execute(params![campaign_id, idx as i64, g.code, name, g.category, g.cost])?;
+    }
+    let mut ins_l = conn.prepare_cached(
+        "INSERT OR REPLACE INTO dim_loc (campaign_id, key, name) VALUES (?1, ?2, ?3)",
+    )?;
+    for (key, name) in loc {
+        ins_l.execute(params![campaign_id, key, name])?;
+    }
+    Ok((goods.len(), loc.len()))
 }
 
 impl Db {
@@ -122,7 +163,20 @@ impl Db {
                 seen_states.insert(row?);
             }
         }
-        Ok(Self { conn, campaign_ids, country_ids, building_type_ids, seen_states })
+        Ok(Self {
+            conn,
+            campaign_ids,
+            country_ids,
+            building_type_ids,
+            seen_states,
+            gamedata_config: None,
+        })
+    }
+
+    /// Attach the parsed `gamedata.json` so `load` can derive each campaign's goods/loc
+    /// as it first ingests that campaign.
+    pub fn set_gamedata_config(&mut self, cfg: Option<crate::gamefiles::GamedataConfig>) {
+        self.gamedata_config = cfg;
     }
 
     /// Snapshot of completed files (source_file -> (file_size, file_mtime)), read
@@ -184,13 +238,22 @@ impl Db {
                             .map(String::from)
                             .unwrap_or_else(|| primary_mod.to_string());
                         let mods_joined = data.mods.join(", ");
-                        tx.query_row(
+                        let new_id: i64 = tx.query_row(
                             "INSERT INTO dim_campaign
                                 (playthrough_id, name, mod_name, mod_version, mods)
                              VALUES (?1, ?2, ?3, ?4, ?5) RETURNING campaign_id",
                             params![data.playthrough_id, name, primary_mod, data.save_version, mods_joined],
                             |r| r.get(0),
-                        )?
+                        )?;
+                        // Derive this campaign's goods/loc from gamedata.json (once per
+                        // campaign, when it first appears). Non-fatal: a missing/failed
+                        // mod dir just leaves goods unlabeled (charts fall back to codes).
+                        if let Some(cfg) = self.gamedata_config.as_ref() {
+                            if let Err(e) = write_campaign_reference(&tx, cfg, new_id, &name) {
+                                eprintln!("warning: gamedata for campaign '{name}': {e:#}");
+                            }
+                        }
+                        new_id
                     }
                 };
                 self.campaign_ids.insert(data.playthrough_id.clone(), id);
@@ -988,29 +1051,25 @@ impl Db {
     /// `INSERT OR REPLACE`, so re-running `gamedata` just refreshes the tables. The
     /// goods `name` is looked up from localization and baked onto the goods row so
     /// the dashboard needs only one join for a goods label. Returns `(#goods, #loc)`.
-    pub fn write_gamedata(
-        &mut self,
-        goods: &[GoodsDef],
-        loc: &HashMap<String, String>,
-    ) -> Result<(usize, usize)> {
-        let tx = self.conn.transaction()?;
-        {
-            let mut ins_g = tx.prepare(
-                "INSERT OR REPLACE INTO dim_goods (goods_id, code, name, category, base_price)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for (idx, g) in goods.iter().enumerate() {
-                let name = loc.get(&g.code).map(String::as_str);
-                ins_g.execute(params![idx as i64, g.code, name, g.category, g.cost])?;
-            }
-            let mut ins_l =
-                tx.prepare("INSERT OR REPLACE INTO dim_loc (key, name) VALUES (?1, ?2)")?;
-            for (key, name) in loc {
-                ins_l.execute(params![key, name])?;
-            }
+    /// `gamedata` subcommand: (re)derive campaign-scoped goods/loc for every campaign
+    /// already in the DB whose folder (`dim_campaign.name`) is in the config. Updates
+    /// labels without a reload.
+    pub fn apply_gamedata_config(&mut self, cfg: &crate::gamefiles::GamedataConfig) -> Result<()> {
+        let campaigns: Vec<(String, i64)> = {
+            let mut stmt = self.conn.prepare("SELECT name, campaign_id FROM dim_campaign")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (folder, cid) in campaigns {
+            let Some(roots) = cfg.roots_for(&folder) else { continue };
+            let (goods, loc) = crate::gamefiles::parse_reference(&roots)?;
+            let tx = self.conn.transaction()?;
+            let (ng, nl) = insert_reference(&tx, cid, &goods, &loc)?;
+            tx.commit()?;
+            println!("  campaign '{folder}' (id {cid}): {ng} goods, {nl} loc entries");
         }
-        tx.commit()?;
-        Ok((goods.len(), loc.len()))
+        Ok(())
     }
 
     /// Record a failed save so a re-run can retry it without reprocessing the rest.

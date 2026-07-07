@@ -68,9 +68,18 @@ CREATE TABLE IF NOT EXISTS dim_state (
     code     TEXT NOT NULL UNIQUE,                -- 'STATE_HOME_COUNTIES'
     region   TEXT
 );
+-- Goods reference, CAMPAIGN-SCOPED: the price_trend channel index -> code/name/
+-- category/base_price. Derived per campaign during `load` from that campaign's mod
+-- files (config `gamedata.json`), because different campaigns' mod sets order goods
+-- differently. `goods_id` is the channel index; unique only within a campaign.
 CREATE TABLE IF NOT EXISTS dim_goods (
-    goods_id INTEGER PRIMARY KEY,
-    code     TEXT NOT NULL UNIQUE
+    campaign_id INTEGER NOT NULL,
+    goods_id    INTEGER NOT NULL,              -- price_trend channel index (per campaign)
+    code        TEXT    NOT NULL,
+    name        TEXT,
+    category    TEXT,
+    base_price  REAL,
+    PRIMARY KEY (campaign_id, goods_id)
 );
 -- Culture id -> name (from cultures.database[*].type); labels fact_pop.culture_id
 -- for by-culture roll-ups.
@@ -79,16 +88,15 @@ CREATE TABLE IF NOT EXISTS dim_culture (
     code       TEXT NOT NULL                 -- culture name, e.g. 'dumonian'
 );
 
--- Localization: code -> display name, harvested from the mod + base-game English
--- localization files by the `gamedata` subcommand. GLOBAL (not campaign-scoped):
--- all current campaigns share the one total-conversion mod (RoE), so a country
--- tag / building / law / IG / company / pop_type / culture code resolves to the
--- same name everywhere. The dashboard LEFT JOINs this to label raw codes, falling
--- back to the code itself when a key is absent. Revisit if a *second* total
--- conversion is ever loaded into the same DB (then this must become scoped).
+-- Localization: code -> display name, CAMPAIGN-SCOPED (each campaign's own mods).
+-- Derived per campaign during `load` from that campaign's mod + base English loc
+-- files. The dashboard LEFT JOINs this (scoped to the chart's campaign) to label
+-- raw codes, falling back to the code itself when a key is absent.
 CREATE TABLE IF NOT EXISTS dim_loc (
-    key  TEXT PRIMARY KEY,                    -- internal code, e.g. 'building_steel_mills'
-    name TEXT NOT NULL                        -- localized display name, e.g. 'Steel Mills'
+    campaign_id INTEGER NOT NULL,
+    key  TEXT NOT NULL,                       -- internal code, e.g. 'building_steel_mills'
+    name TEXT NOT NULL,                       -- localized display name, e.g. 'Steel Mills'
+    PRIMARY KEY (campaign_id, key)
 );
 
 -- ─────────────── FACTS (time-series; one row per entity per snapshot) ───────────────
