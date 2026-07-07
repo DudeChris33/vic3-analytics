@@ -5,7 +5,7 @@
 		"save_file_format":	"text"
 	},
 	"Graphics":	{
-		"quality":	"medium"
+		"quality":	"low"
 	},
 	"interface":	{
 		"tooltip":	"SETTING_TOOLTIP_MODE_LOCK_ON_TIMER_OR_ACTION_WIDGET_ANCHOR"
